@@ -8,7 +8,7 @@
 | --- | --- |
 | `setup-agent-skills` | [Подбор и установка скиллов по контексту проекта](../skills/setup-agent-skills/SKILL.md). |
 | `deliver-feature`, `design-from-brief`, `build-from-design`, `design-system`, `product-ui` | Этот репозиторий. |
-| `ponytail` | [DietrichGebert/ponytail](https://github.com/DietrichGebert/ponytail/tree/96608e078b2d5ea607c5c3b8b5a54d1c1fba6846/skills/ponytail), версия 5.3.3, коммит `96608e078b2d5ea607c5c3b8b5a54d1c1fba6846`. [Лицензия MIT](../skills/ponytail/LICENSE). Локальная адаптация уточняет правило регрессионных проверок по риску и убирает метаданные `argument-hint`. |
+| `ponytail` | [DietrichGebert/ponytail](https://github.com/DietrichGebert/ponytail/tree/96608e078b2d5ea607c5c3b8b5a54d1c1fba6846/skills/ponytail), версия 5.3.3, коммит `96608e078b2d5ea607c5c3b8b5a54d1c1fba6846`. Локальная адаптация уточняет поддерживаемость решения и регрессионные проверки по риску. [Лицензия MIT](../skills/ponytail/LICENSE) |
 
 Для переключателей режима и хуков см. [официальную установку Ponytail](https://github.com/DietrichGebert/ponytail/blob/main/INSTALL.md). Если плагин уже установлен, выбирайте его версию при работе в этом агенте.
 
@@ -34,7 +34,7 @@
 node "/path/to/setup-agent-skills/scripts/detect-stack.mjs" apps/web
 ```
 
-`--json` выводит манифесты, команды, области риска и ключи. `--write` сохраняет результат в `.agent/stack.json`. Команды в сводке сверяйте с инструкциями проекта.
+`--json` выводит манифесты, установленные версии там, где они читаются из пакетов, архитектуру, области риска и ключи. `--write` сохраняет результат в `.agent/stack.json`, `--check-tools` сообщает о CLI в PATH. MCP из манифеста считайте настроенными. Фактическую доступность сверяйте в текущем клиенте. Команды в сводке сверяйте с инструкциями проекта.
 
 | Ключ | Профиль набора |
 | --- | --- |

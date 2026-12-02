@@ -1,1 +1,1 @@
-{"keys":["framework:fastapi","lang:python"],"checks":{".":["just check"]},"skills":[]}
+{"keys":["framework:fastapi","lang:python","test:pytest"],"checks":{".":["just check"]},"skills":[]}

@@ -16,19 +16,27 @@ SETUP = "skills/setup-agent-skills/references/"
 UI = "skills/product-ui/references/"
 GO = [CORE, "skills/go-backend/SKILL.md", "skills/go-backend/references/idioms.md"]
 PRODUCT_UI = ["skills/product-ui/SKILL.md", UI + "design.md", UI + "release-check.md"]
+MODES = UI + "modes.md"
+ROUTING = "skills/deliver-feature/references/project-routing.md"
+DISCOVERY = SETUP + "discovery.md"
 SCENARIOS = {
     "local-fix": (450, [CORE]),
     "go-api": (1250, GO),
     "go-postgresql": (2050, [*GO, "skills/postgresql/SKILL.md", "skills/postgresql/references/patterns.md"]),
     "go-security": (1550, [*GO, SETUP + "change-risks.md", SETUP + "security.md"]),
     "nextjs-ui": (2500, [CORE, "skills/nextjs/SKILL.md", *PRODUCT_UI, UI + "visual-patterns.md"]),
-    "new-ui": (2700, [CORE, *PRODUCT_UI, UI + "visual-patterns.md", "skills/product-ui/templates/design.md"]),
+    "new-ui": (3650, [CORE, *PRODUCT_UI, MODES, UI + "visual-patterns.md",
+                      "skills/product-ui/templates/design.md", "skills/design-from-brief/SKILL.md"]),
     "debug": (1500, [CORE, "skills/deliver-feature/SKILL.md", "skills/deliver-feature/references/debug.md"]),
-    "design-to-code": (2700, [CORE, "skills/build-from-design/SKILL.md",
+    "design-to-code": (3600, [CORE, "skills/build-from-design/SKILL.md", MODES, UI + "visual-verification.md",
                              "skills/build-from-design/references/layout.md", SETUP + "mockup-review.md", *PRODUCT_UI]),
-    "setup": (2800, [CORE, "skills/setup-agent-skills/SKILL.md",
+    "mobile-reroute": (2800, [CORE, "skills/product-ui/SKILL.md", MODES, ROUTING, UI + "interaction.md",
+                              DISCOVERY, SETUP + "concurrency.md"]),
+    "engineering-with-ponytail": (2400, [*GO, VENDORED]),
+    "setup": (3400, [CORE, "skills/setup-agent-skills/SKILL.md", ROUTING,
                      *(SETUP + file for file in ("revision.md", "installation.md", "apply-rules.md", "client-delegation.md"))]),
 }
+EXTERNAL_ROUTES = {"design-to-code": ("unslop",)}
 
 
 def main():
@@ -38,6 +46,7 @@ def main():
     encoding = tiktoken.get_encoding("o200k_base")
     skills = json.loads((ROOT / "skills.lock").read_text(encoding="utf-8"))["skills"]
     bundle_limits = {item["name"]: item["maxTokens"] for item in skills if item["source"] == "bundle"}
+    external_limits = {item["name"]: item["maxTokens"] for item in skills if item["source"] != "bundle"}
     counts = {}
     errors = []
 
@@ -75,7 +84,16 @@ def main():
         if missing:
             errors.append(f"{name}: missing budgeted files: {', '.join(missing)}")
         else:
-            check(name, sum(counts[path] for path in paths), limit)
+            internal = sum(counts[path] for path in set(paths))
+            check(name, internal, limit)
+            external = EXTERNAL_ROUTES.get(name, ())
+            if external:
+                absent = [profile for profile in external if profile not in external_limits]
+                if absent:
+                    errors.append(f"{name}: missing external profiles: {', '.join(absent)}")
+                elif report:
+                    reserved = sum(external_limits[profile] for profile in external)
+                    print(f"{name}: {internal + reserved} tokens with external reservations ({reserved} tokens reserved)")
 
     if errors:
         raise SystemExit("\n".join(errors))

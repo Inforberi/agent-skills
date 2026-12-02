@@ -19,6 +19,7 @@ const tailwindFontSizes = { xs: 12, sm: 14, base: 16, lg: 18, xl: 20, '2xl': 24,
 const tailwindColors = new Set(
   'white black slate gray zinc neutral stone red orange amber yellow lime green emerald teal cyan sky blue indigo violet purple fuchsia pink rose'.split(' '),
 );
+const effects = new Set(['gradient', 'blur', 'large-shadow', 'radius']);
 
 function strip(source, pattern) {
   return source.replace(pattern, match => match.replace(/[^\n]/g, ' '));
@@ -41,7 +42,14 @@ function contract(file) {
       Object.values(claims).some(url => typeof url !== 'string' || !/^https:\/\/[^/\s]+(?:\/|$)/i.test(url))) {
     throw new Error(`${file}: claims must map visible wording to HTTPS sources`);
   }
-  return { ...value, fonts: value.fonts.map(font => font.trim().toLowerCase()), claims };
+  const allowedEffects = value.allowedEffects ?? [];
+  if (!Array.isArray(allowedEffects) || allowedEffects.some(entry => !entry
+      || typeof entry.file !== 'string' || !/^[\w./ -]+$/.test(entry.file)
+      || entry.file.startsWith('/') || entry.file.split('/').includes('..')
+      || !effects.has(entry.effect) || typeof entry.reason !== 'string' || !entry.reason.trim())) {
+    throw new Error(`${file}: allowedEffects requires a project file, a supported effect and a reason`);
+  }
+  return { ...value, fonts: value.fonts.map(font => font.trim().toLowerCase()), claims, allowedEffects };
 }
 
 function projectFiles(root) {
@@ -99,6 +107,7 @@ function staticClassParts(text) {
 
 function check(file, source, design, report) {
   const tokens = /(^|\/)tokens\.css$/i.test(file);
+  const allow = new Set(design.allowedEffects.filter(entry => entry.file === file).map(entry => entry.effect));
   function declarations(css, offset = 0) {
     css = strip(css, /\/\*[\s\S]*?\*\//g);
     for (const match of css.matchAll(/([\w-]+)\s*:\s*([^;{}]+)(?=[;}]|$)/g)) {
@@ -111,7 +120,8 @@ function check(file, source, design, report) {
       if (!tokens && (color.test(value.replace(/url\([^)]*\)/gi, '')) || (/color$|^(?:fill|stroke|background)$/.test(property) && parts.some(part => namedColor.test(part))))) {
         report(at, 'use a color token');
       }
-      if (/\b(?:repeating-)?(?:linear|radial|conic)-gradient\(/i.test(value) || /^(?:-webkit-)?backdrop-filter$/.test(property)) {
+      if ((!allow.has('gradient') && /\b(?:repeating-)?(?:linear|radial|conic)-gradient\(/i.test(value))
+          || (!allow.has('blur') && /^(?:-webkit-)?backdrop-filter$/.test(property))) {
         report(at, 'gradient or backdrop filter');
       }
       if (property === 'font-family' || (tokens && /^--font-(?!(?:size|weight|stretch|style)(?:-|$))/.test(property))) {
@@ -126,7 +136,7 @@ function check(file, source, design, report) {
       if (property === 'font-size' || (tokens && /^--font-size(?:-|$)/.test(property))) {
         if (parts.some(part => !design.fontSizes.includes(part))) report(at, 'font size is outside design.md');
       }
-      if (/^border(?:-[\w-]+)?-radius$/.test(property) || radiusToken.test(property)) {
+      if (!allow.has('radius') && (/^border(?:-[\w-]+)?-radius$/.test(property) || radiusToken.test(property))) {
         const refs = [...value.matchAll(/var\(\s*(--[\w-]+)/g)];
         if (parts.some(part => part !== '0' && part !== design.radius) || refs.some(ref => !radiusToken.test(ref[1]))) {
           report(at, 'radius is outside design.md');
@@ -139,16 +149,19 @@ function check(file, source, design, report) {
   function classes(value, at, pairOnly) {
     const names = staticClassParts(value).split(/\s+/).filter(Boolean)
       .map(name => name.replace(/^(?:(?:[\w-]+|[\w-]*\[[^\]]+\]):)+/, '').replace(/^!|!$/g, ''));
-    if (!value.includes('${') && names.includes('text-transparent') && names.includes('bg-clip-text')) {
+    if (!allow.has('gradient') && !value.includes('${') && names.includes('text-transparent') && names.includes('bg-clip-text')) {
       report(at, 'transparent clipped text');
     }
     if (pairOnly) return;
     for (const name of names) {
-      if (/^(?:bg-(?:gradient|linear|radial|conic)(?:-|$)|backdrop-|shadow-2xl$|rounded-3xl$)/.test(name)) {
+      if ((!allow.has('gradient') && /^bg-(?:gradient|linear|radial|conic)(?:-|$)/.test(name))
+          || (!allow.has('blur') && /^backdrop-/.test(name))
+          || (!allow.has('large-shadow') && name === 'shadow-2xl')
+          || (!allow.has('radius') && name === 'rounded-3xl')) {
         report(at, 'decorative utility ' + name);
         continue;
       }
-      if (/^rounded(?:-|$)/.test(name) && !/^rounded-(?:(?:[trblse]{1,2})-)?(?:none|\[var\(--radius(?:-[\w-]+)?\)\]|\(--radius(?:-[\w-]+)?\))$/.test(name)) {
+      if (!allow.has('radius') && /^rounded(?:-|$)/.test(name) && !/^rounded-(?:(?:[trblse]{1,2})-)?(?:none|\[var\(--radius(?:-[\w-]+)?\)\]|\(--radius(?:-[\w-]+)?\))$/.test(name)) {
         report(at, 'use the radius token');
       }
       const arbitrary = name.match(/\[([^\]]+)\]/)?.[1];

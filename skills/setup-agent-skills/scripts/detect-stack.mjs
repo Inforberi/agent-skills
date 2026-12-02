@@ -1,17 +1,39 @@
 import { execFileSync } from 'node:child_process';
-import { lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmdirSync, unlinkSync, writeFileSync } from 'node:fs';
-import { join, posix, relative, resolve, sep } from 'node:path';
+import { accessSync, constants, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmdirSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
+import { delimiter, join, posix, relative, resolve, sep } from 'node:path';
 import { parseArgs } from 'node:util';
 
-const ignored = /(^|\/)(?:\.[^/]+|node_modules|vendor|dist|build|target|coverage|__pycache__)(\/|$)/;
+const ignored = /(^|\/)(?:\.[^/]+|node_modules|vendor|dist|build|target|coverage|__pycache__|fixtures|__fixtures__)(\/|$)/;
 const source = /\.(?:go|[cm]?[jt]sx?|py|rs|java|kt|cs|php|exs?|sql|css|scss|html|svelte|vue)$/i;
 const ui = /\.(?:[jt]sx|css|scss|html|svelte|vue)$/i;
 const data = /(?:\.(?:sql|prisma)$|(?:^|\/)(?:migrations|prisma)\/|(?:^|\/)sqlc\.ya?ml$)/i;
 const security = /(?:^|[\W_])(?:auth(?:entication|orization)?|tokens?|sessions?|permissions?|csrf|jwt)(?=$|[\W_])|(?:auth|verify|validate)(?:Token|Session|Permission)/i;
 const concurrency = /\b(?:go\s+(?:func\b|\w+(?:\.\w+)*\s*\()|sync\.\w+|errgroup\.|async\b|await\b|(?:std::)?thread::|threading\.)/;
 const compose = /^(?:docker-)?compose(?:[.-][\w-]+)?\.ya?ml$/;
-const databases = new Set(['postgresql', 'mysql']);
-const frameworks = new Set(['nextjs', 'sveltekit', 'svelte', 'react', 'vue', 'fastapi']);
+const categories = {
+  framework: ['nextjs', 'sveltekit', 'svelte', 'react', 'vue', 'fastapi', 'angular', 'nestjs', 'express', 'strapi'],
+  db: ['postgresql', 'mysql', 'sqlite', 'mongodb', 'redis'],
+  orm: ['prisma', 'drizzle', 'typeorm', 'gorm', 'sqlalchemy'],
+  ui: ['tailwind', 'shadcn', 'radix', 'tokens'],
+  graphics: ['threejs', 'react-three-fiber', 'canvas', 'webgl'],
+  test: ['vitest', 'jest', 'playwright', 'cypress', 'pytest'],
+  infra: ['docker', 'kubernetes', 'nginx', 'traefik', 'pm2'],
+  ci: ['github-actions', 'gitlab-ci'],
+  tool: ['figma', 'openpencil'],
+};
+const technologyKeys = new Map(Object.entries(categories).flatMap(([category, names]) =>
+  names.map(name => [name, category + ':' + name])));
+const nodeTechnologies = {
+  typescript: 'typescript', next: 'nextjs', '@sveltejs/kit': 'sveltekit', svelte: 'svelte', react: 'react', vue: 'vue',
+  '@angular/core': 'angular', '@nestjs/core': 'nestjs', express: 'express', '@strapi/strapi': 'strapi',
+  pg: 'postgresql', postgres: 'postgresql', '@neondatabase/serverless': 'postgresql', mysql: 'mysql', mysql2: 'mysql',
+  'better-sqlite3': 'sqlite', sqlite3: 'sqlite', mongodb: 'mongodb', mongoose: 'mongodb', redis: 'redis', ioredis: 'redis',
+  prisma: 'prisma', '@prisma/client': 'prisma', 'drizzle-orm': 'drizzle', typeorm: 'typeorm',
+  tailwindcss: 'tailwind', 'radix-ui': 'radix', three: 'threejs', '@react-three/fiber': 'react-three-fiber',
+  canvas: 'canvas', 'skia-canvas': 'canvas', regl: 'webgl', gl: 'webgl',
+  vitest: 'vitest', jest: 'jest', '@playwright/test': 'playwright', playwright: 'playwright', cypress: 'cypress', pm2: 'pm2',
+};
+const extraMarkers = /(?:^|\/)(?:components\.json|(?:Dockerfile|Containerfile)(?:\.[\w-]+)?|nginx\.conf|traefik\.(?:ya?ml|toml)|ecosystem\.config\.\w+|\.mcp\.json|\.gitlab-ci\.ya?ml)$/;
 const checkCommand = /^(?:(?:make|just|task|composer) [\w:-]+|(?:npm|pnpm|yarn|bun) run [\w:-]+|go (?:test|vet) \.\/\.\.\.|cargo (?:check|test|clippy)|(?:uv run |python(?:3)? -m )?pytest|python(?:3)? -m unittest discover|(?:dotnet|mix) test)$/;
 
 function git(args, cwd = process.cwd()) {
@@ -20,7 +42,7 @@ function git(args, cwd = process.cwd()) {
 
 function walk(directory, prefix = '') {
   return readdirSync(directory, { withFileTypes: true })
-    .filter(entry => !ignored.test(entry.name) || ['.github', '.justfile'].includes(entry.name))
+    .filter(entry => !ignored.test(entry.name) || ['.github', '.justfile', '.gitlab-ci.yml', '.gitlab-ci.yaml', '.mcp.json'].includes(entry.name))
     .flatMap(entry => {
       const path = prefix + entry.name;
       if (entry.isDirectory()) return walk(join(directory, entry.name), path + '/');
@@ -50,11 +72,12 @@ function inScope(path, scope) {
   return scope === '.' || path === scope || path.startsWith(scope + '/');
 }
 
-function inspect(file, path, text, files) {
+function inspect(file, path, text, files, readText) {
   const marker = file.slice(file.lastIndexOf('/') + 1);
   const stacks = {};
   const checks = [];
   const layers = [];
+  const installed = {};
   const version = (pattern) => text.match(pattern)?.[1] ?? null;
 
   if (marker === 'go.mod') stacks.go = version(/^go\s+(\S+)/m);
@@ -62,6 +85,9 @@ function inspect(file, path, text, files) {
   if (marker === 'pyproject.toml') {
     stacks.python = version(/^\s*requires-python\s*=\s*["']([^"']+)/m);
     if (/["']fastapi(?=[\s"'\[=<>!~;])|^\s*fastapi\s*=/im.test(text)) stacks.fastapi = null;
+    for (const name of ['sqlalchemy', 'pytest', 'redis', 'pymongo']) {
+      if (new RegExp(`["']${name}(?=[\\s"'\\[=<>!~;])|^\\s*${name}\\s*=`, 'im').test(text)) stacks[name === 'pymongo' ? 'mongodb' : name] = null;
+    }
   }
   if (/^(?:pom\.xml|build\.gradle(?:\.kts)?)$/.test(marker)) stacks.jvm = null;
   if (marker.endsWith('.csproj')) stacks.dotnet = version(/<TargetFrameworks?>([^<]+)/);
@@ -70,12 +96,21 @@ function inspect(file, path, text, files) {
   if (marker === 'package.json') {
     const pkg = packageJson(text);
     const declared = { ...pkg.peerDependencies, ...pkg.devDependencies, ...pkg.dependencies };
-    stacks[declared.typescript || files.has(posix.join(path, 'tsconfig.json')) ? 'typescript' : 'javascript'] = pkg.engines?.node ?? null;
-    for (const [dependency, framework] of [['next', 'nextjs'], ['@sveltejs/kit', 'sveltekit'], ['svelte', 'svelte'], ['react', 'react'], ['vue', 'vue']]) {
-      if (typeof declared[dependency] === 'string') stacks[framework] = declared[dependency];
+    stacks[declared.typescript || files.has(posix.join(path, 'tsconfig.json')) ? 'typescript' : 'javascript'] = null;
+    for (const [dependency, requested] of Object.entries(declared)) {
+      const technology = Object.hasOwn(nodeTechnologies, dependency) ? nodeTechnologies[dependency]
+        : dependency.startsWith('@radix-ui/') && /^@radix-ui\/[\w-]+$/.test(dependency) ? 'radix' : null;
+      if (!technology || typeof requested !== 'string') continue;
+      stacks[technology] ??= requested;
+      for (let directory = path; ; directory = posix.dirname(directory)) {
+        const actual = packageJson(readText(posix.join(directory, 'node_modules', dependency, 'package.json'))).version;
+        if (typeof actual === 'string') {
+          installed[technology] ??= actual;
+          break;
+        }
+        if (directory === '.') break;
+      }
     }
-    if (declared.pg || declared.postgres || declared['@neondatabase/serverless']) stacks.postgresql = null;
-    if (declared.mysql || declared.mysql2) stacks.mysql = null;
     if (declared.tailwindcss) layers.push('tailwind');
     let manager = typeof pkg.packageManager === 'string' ? pkg.packageManager.match(/^(npm|pnpm|yarn|bun)@/)?.[1] : undefined;
     for (let directory = path; !manager; directory = posix.dirname(directory)) {
@@ -88,12 +123,33 @@ function inspect(file, path, text, files) {
     }
   }
   if (marker === 'go.mod' && /github\.com\/(?:jackc\/pgx|lib\/pq)(?:\/|\s)/.test(text)) stacks.postgresql = null;
+  if (marker === 'go.mod' && /\bgorm\.io\/gorm\s/.test(text)) stacks.gorm = version(/gorm\.io\/gorm\s+(\S+)/);
   if (/^tailwind\.config\./.test(marker)) layers.push('tailwind');
   if (marker === 'tokens.css') layers.push('tokens');
+  if (marker === 'components.json' && /shadcn\.com\/schema\.json/.test(text)) layers.push('shadcn');
+  if (/^(?:Dockerfile|Containerfile)(?:\.|$)/.test(marker) || compose.test(marker)) stacks.docker = null;
+  if (marker === 'nginx.conf') stacks.nginx = null;
+  if (/^traefik\.(?:ya?ml|toml)$/.test(marker)) stacks.traefik = null;
+  if (/^ecosystem\.config\./.test(marker)) stacks.pm2 = null;
+  if (/^\.gitlab-ci\.ya?ml$/.test(marker)) stacks['gitlab-ci'] = null;
+  if (file.startsWith('.github/workflows/')) stacks['github-actions'] = null;
+  if (/^apiVersion:\s*\S+/m.test(text) && /^kind:\s*\S+/m.test(text) && /\.ya?ml$/.test(marker)) stacks.kubernetes = null;
+  if (marker === '.mcp.json') {
+    for (const name of Object.keys(packageJson(text).mcpServers ?? {})) {
+      if (/figma/i.test(name)) stacks.figma = null;
+      if (/open.?pencil/i.test(name)) stacks.openpencil = null;
+    }
+  }
   if (data.test(file)) layers.push('data');
   if (marker === 'schema.prisma' || /^sqlc\.ya?ml$/.test(marker) || compose.test(marker)) {
     if (/\b(?:postgresql|image:\s*["']?(?:[^\s"']+\/)?postgres)(?=[:\s"'\n]|$)/i.test(text)) stacks.postgresql = null;
     if (/\b(?:mysql|image:\s*["']?(?:[^\s"']+\/)?mysql)(?=[:\s"'\n]|$)/i.test(text)) stacks.mysql = null;
+    for (const name of ['mongo', 'redis', 'nginx', 'traefik', 'sqlite']) {
+      if (new RegExp(`\\bimage:\\s*["']?(?:[^\\s"']+/)?${name}(?=[:\\s"'\\n]|$)`, 'i').test(text)
+          || (marker === 'schema.prisma' && new RegExp(`provider\\s*=\\s*"${name}"`).test(text))) {
+        stacks[name === 'mongo' ? 'mongodb' : name] ??= null;
+      }
+    }
   }
   if (marker === 'AGENTS.md') {
     for (const match of text.matchAll(/`([^`\n]+)`/g)) {
@@ -114,7 +170,7 @@ function inspect(file, path, text, files) {
     }
   }
   const priority = marker === 'AGENTS.md' ? 0 : marker === 'package.json' ? 2 : file.startsWith('.github/') ? 4 : 1;
-  return { stacks, checks, layers, priority };
+  return { stacks, installed, checks, layers, priority };
 }
 
 function writeSnapshot(root, result) {
@@ -139,7 +195,7 @@ function writeSnapshot(root, result) {
 function main() {
   const { values, positionals } = parseArgs({
     allowPositionals: true,
-    options: { json: { type: 'boolean' }, write: { type: 'boolean' } },
+    options: { json: { type: 'boolean' }, write: { type: 'boolean' }, 'check-tools': { type: 'boolean' } },
   });
   let root = process.cwd();
   let repository = false;
@@ -154,19 +210,25 @@ function main() {
 
   const untracked = repository ? git(['ls-files', '-z', '--others', '--exclude-standard'], root).split('\0').filter(Boolean) : [];
   const tracked = repository ? git(['ls-files', '-z', '--cached'], root).split('\0').filter(Boolean) : walk(root);
-  const files = new Set([...tracked, ...untracked].filter(file => !ignored.test(file) || file.startsWith('.github/workflows/') || /(?:^|\/)\.justfile$/.test(file)));
+  const included = file => !ignored.test(file) || file.startsWith('.github/workflows/')
+    || /(?:^|\/)\.(?:justfile|gitlab-ci\.ya?ml|mcp\.json)$/.test(file)
+    || scopes.some(scope => /(?:^|\/)(?:fixtures|__fixtures__)(?:\/|$)/.test(scope) && inScope(file, scope));
+  const files = new Set([...tracked, ...untracked].filter(included));
   const marker = /(?:^|\/)(?:AGENTS\.md|go\.mod|Cargo\.toml|pyproject\.toml|pom\.xml|build\.gradle(?:\.kts)?|[^/]+\.csproj|composer\.json|mix\.exs|package\.json|GNUmakefile|[Mm]akefile|\.?[Jj]ustfile|Taskfile\.ya?ml|schema\.prisma|sqlc\.ya?ml|tailwind\.config\.[\w]+|tokens\.css|(?:docker-)?compose(?:[.-][\w-]+)?\.ya?ml)$/;
   const modules = new Map();
   const touches = file => !scopes.length || scopes.some(scope => inScope(file, scope));
   for (const file of [...files].sort()) {
-    if (!marker.test(file) && !/^\.github\/workflows\/[^/]+\.ya?ml$/.test(file)) continue;
+    const known = marker.test(file) || extraMarkers.test(file) || /^\.github\/workflows\/[^/]+\.ya?ml$/.test(file);
+    if (!known && !/(?:^|\/)(?:k8s|kube|kubernetes|manifests)\/.*\.ya?ml$/.test(file)) continue;
     const path = file.startsWith('.github/workflows/') ? '.' : posix.dirname(file);
     if (scopes.length && !scopes.some(scope => inScope(path, scope) || inScope(scope, path))) continue;
     const text = read(root, file);
     if (!text) continue;
-    const { stacks, checks, layers, priority } = inspect(file, path, text, files);
+    const { stacks, installed, checks, layers, priority } = inspect(file, path, text, files, name => read(root, name));
+    if (!known && !Object.keys(stacks).length) continue;
     const previous = modules.get(path) ?? { path, stacks: {}, checks: [], layers: [], markers: [] };
     Object.assign(previous.stacks, Object.fromEntries(Object.entries(stacks).filter(([name, version]) => version || !(name in previous.stacks))));
+    if (Object.keys(installed).length) Object.assign(previous.installed ??= {}, installed);
     previous.checks.push(...checks.map(command => ({ command, priority })));
     previous.layers = [...new Set([...previous.layers, ...layers])];
     previous.markers.push(file);
@@ -174,20 +236,35 @@ function main() {
   }
 
   const concerns = new Set();
+  const changedPaths = new Set();
+  const changedKeys = new Set();
   const inspectChange = (file, lines) => {
-    if (!touches(file) || ignored.test(file)) return;
+    if (!touches(file) || !included(file)) return;
+    changedPaths.add(file);
     if (ui.test(file)) concerns.add('ui');
     if (data.test(file) || lines.some(line => /\b(?:SELECT|INSERT INTO|UPDATE\s+\w+\s+SET|ALTER TABLE|DELETE FROM)\b/.test(line))) concerns.add('data');
     if (source.test(file) && !/\.(?:css|scss|html)$/.test(file)
         && (security.test(file) || lines.some(line => security.test(line.replace(/--(?:space|color)-[\w-]+/g, ''))))) concerns.add('security');
     if (lines.some(line => concurrency.test(line))) concerns.add('concurrency');
+    for (const line of lines) {
+      if (/\bgetContext\s*\(\s*['"]2d['"]/.test(line)) changedKeys.add('graphics:canvas');
+      if (/\bgetContext\s*\(\s*['"](?:webgl2?|experimental-webgl)['"]/.test(line)) changedKeys.add('graphics:webgl');
+      const imported = line.match(/^\s*(?:import\b[^'"]*?|(?:export\s*(?:\*|{)[^'"]*|})\s+from\s+|(?:const|let|var)\s+[^=]+?=\s*require\(\s*)['"]([^'"]+)['"]/);
+      if (!imported) continue;
+      const dependency = imported[1].split('/').slice(0, imported[1].startsWith('@') ? 2 : 1).join('/');
+      if (Object.hasOwn(nodeTechnologies, dependency)) {
+        const technology = nodeTechnologies[dependency];
+        changedKeys.add(technologyKeys.get(technology) ?? 'lang:' + technology);
+      }
+    }
   };
   if (repository) {
     for (const args of [[], ['--cached']]) {
       const base = ['diff', ...args, '--no-renames', '--no-ext-diff', '--no-textconv'];
-      const changed = git([...base, '--name-only', '-z', '--'], root).split('\0').filter(Boolean);
+      const pathspec = scopes.includes('.') ? [] : scopes.map(scope => `:(literal)${scope}`);
+      const changed = git([...base, '--name-only', '-z', '--', ...pathspec], root).split('\0').filter(Boolean);
       for (const file of changed) {
-        if (!touches(file) || ignored.test(file)) continue;
+        if (!touches(file) || !included(file)) continue;
         const lines = source.test(file)
           ? git([...base, '--unified=0', '--', `:(literal)${file}`], root).split('\n')
             .filter(line => /^[+-](?!\+\+ |-- )/.test(line)).map(line => line.slice(1))
@@ -197,7 +274,7 @@ function main() {
     }
   }
   for (const file of untracked) {
-    if (touches(file) && !ignored.test(file)) inspectChange(file, source.test(file) ? read(root, file).split('\n') : []);
+    if (touches(file) && included(file)) inspectChange(file, source.test(file) ? read(root, file).split('\n') : []);
   }
 
   const stacks = new Set([...modules.values()].flatMap(module => Object.keys(module.stacks)));
@@ -207,9 +284,11 @@ function main() {
     if (ui.test(file)) layers.add('ui');
     if (data.test(file)) layers.add('data');
   }
-  const keys = new Set([...stacks].map(stack => (databases.has(stack) ? 'db:' : frameworks.has(stack) ? 'framework:' : 'lang:') + stack));
+  const keys = new Set([...stacks, ...[...layers].filter(layer => technologyKeys.has(layer))]
+    .map(stack => technologyKeys.get(stack) ?? 'lang:' + stack));
   if (['ui', 'tokens', 'tailwind'].some(layer => layers.has(layer))) keys.add('concern:ui');
-  for (const concern of concerns) keys.add('concern:' + concern);
+  for (const concern of concerns) changedKeys.add('concern:' + concern);
+  for (const key of changedKeys) keys.add(key);
   const defaults = { go: 'go test ./...', rust: 'cargo test', python: 'python -m unittest discover', dotnet: 'dotnet test', elixir: 'mix test' };
   for (const module of modules.values()) {
     if (!module.checks.some(check => check.priority < 3)) {
@@ -218,7 +297,25 @@ function main() {
     }
     module.checks = [...new Set(module.checks.sort((a, b) => a.priority - b.priority).map(check => check.command))];
   }
-  const result = { modules: [...modules.values()], layers: [...layers].sort(), concerns: [...concerns].sort(), keys: [...keys].sort() };
+  const moduleList = [...modules.values()];
+  const appCount = moduleList.filter(module => Object.keys(module.stacks).some(stack => !/^(?:ci|infra|tool):/.test(technologyKeys.get(stack) ?? ''))).length;
+  const result = { modules: moduleList, layers: [...layers].sort(), concerns: [...concerns].sort(), keys: [...keys].sort(),
+    context: { scope: scopes, changedPaths: [...changedPaths].sort(), changedKeys: [...changedKeys].sort(),
+      manifestsChanged: [...changedPaths].some(file => /(?:^|\/)(?:package\.json|go\.mod|Cargo\.toml|pyproject\.toml|pom\.xml|build\.gradle(?:\.kts)?|[^/]+\.csproj|composer\.json|mix\.exs|[^/]+-lock\.(?:json|yaml)|Cargo\.lock|uv\.lock|yarn\.lock)$/.test(file)),
+      architecture: appCount > 1 ? 'multi-module' : moduleList.length ? 'single-module' : 'unknown',
+    },
+  };
+  if (values['check-tools']) {
+    const paths = (process.env.PATH ?? '').split(delimiter).filter(Boolean);
+    result.cli = ['git', 'node', 'go', 'python3', 'cargo', 'docker', 'kubectl', 'codex', 'claude'].filter(name =>
+      paths.some(path => {
+        const command = join(path, process.platform === 'win32' ? name + '.exe' : name);
+        try {
+          accessSync(command, constants.X_OK);
+          return statSync(command).isFile();
+        } catch { return false; }
+      }));
+  }
   if (values.write) writeSnapshot(root, result);
   if (values.json) console.log(JSON.stringify(result, null, 2));
   else {

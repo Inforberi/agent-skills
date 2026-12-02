@@ -54,7 +54,9 @@ test('detects monorepo modules and scoped commands without executing them', t =>
   project.put('.github/workflows/release.yml', 'jobs:\n  test:\n    defaults:\n      run:\n        working-directory: api\n    steps:\n      - run: make test\n');
 
   const all = stack(project);
-  assert.deepEqual(all.keys, ['concern:ui', 'db:postgresql', 'framework:nextjs', 'framework:react', 'lang:go', 'lang:typescript']);
+  assert.deepEqual(all.keys, ['ci:github-actions', 'concern:ui', 'db:postgresql', 'framework:nextjs',
+    'framework:react', 'lang:go', 'lang:typescript', 'ui:tailwind', 'ui:tokens']);
+  assert.equal(all.context.architecture, 'multi-module');
   assert.deepEqual(all.modules.map(module => module.path), ['.', 'api', 'apps/web app']);
   assert.deepEqual(all.modules[0].checks, []);
   assert.equal(all.modules[1].stacks.go, '1.24.0');
@@ -64,7 +66,8 @@ test('detects monorepo modules and scoped commands without executing them', t =>
   assert.deepEqual(all.modules[2].checks, ['pnpm run check', 'pnpm run build']);
 
   const selected = stack(project, '--write', 'apps/web app');
-  assert.deepEqual(selected.keys, ['concern:ui', 'framework:nextjs', 'framework:react', 'lang:typescript']);
+  assert.deepEqual(selected.keys, ['ci:github-actions', 'concern:ui', 'framework:nextjs', 'framework:react',
+    'lang:typescript', 'ui:tailwind', 'ui:tokens']);
   assert.deepEqual(JSON.parse(readFileSync(join(project.root, '.agent/stack.json'), 'utf8')), selected);
   assert.ok(!existsSync(join(project.root, 'RUN_UNEXPECTED')));
   assert.equal(project.run(detector, 'apps/web app').stdout.trimEnd().split('\n').length, 5);
@@ -98,7 +101,7 @@ test('detects language versions in folders without Git and writes no snapshot by
   project.put('db/compose.yaml', 'services:\n  db:\n    image: postgres:17\n');
   project.put('db/Taskfile.yml', 'version: "3"\ntasks:\n  check:\n    cmds: [echo checking]\n');
   const result = stack(project);
-  assert.deepEqual(result.keys, ['db:postgresql', 'lang:python', 'lang:rust']);
+  assert.deepEqual(result.keys, ['db:postgresql', 'infra:docker', 'lang:python', 'lang:rust']);
   assert.equal(result.modules[0].stacks.postgresql, null);
   assert.deepEqual(result.modules[0].checks, ['task check']);
   assert.equal(result.modules[1].stacks.rust, '1.85');
@@ -175,4 +178,45 @@ test('check-ui inspects static classes in helpers, cva variants and templates', 
   for (const [line, reason] of [[1, 'transparent clipped text'], [2, 'backdrop-blur-lg'], [3, 'arbitrary utility'], [4, 'shadow-2xl']]) {
     assert.ok(bad.stderr.includes(`bad.ts:${line}:`) && bad.stderr.includes(reason), bad.stderr);
   }
+});
+
+test('detects an added graphics dependency, separates installed versions, and excludes fixtures', t => {
+  const project = fixture(t);
+  project.git('init');
+  project.put('.gitignore', 'node_modules/\n');
+  project.put('package.json', '{"dependencies":{"next":"^15.0.0","pg":"8","@prisma/client":"6"}}');
+  project.put('node_modules/next/package.json', '{"version":"15.4.0"}');
+  project.put('src/scene.js', 'export function scene() {}\n');
+  project.put('fixtures/foreign/go.mod', 'module example.invalid/fixture\n\ngo 1.24\n');
+  project.put('k8s/service.yaml', 'apiVersion: v1\nkind: Service\n');
+  project.put('.mcp.json', '{"mcpServers":{"figma":{}}}');
+  project.put('components.json', '{"$schema":"https://ui.shadcn.com/schema.json"}');
+  project.git('add', '.');
+  project.git('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', '-c', 'commit.gpgSign=false', 'commit', '-m', 'fixture');
+  const initial = stack(project);
+  assert.ok(!initial.keys.includes('lang:go'));
+  assert.deepEqual(initial.context.changedKeys, []);
+  assert.equal(initial.modules[0].stacks.nextjs, '^15.0.0');
+  assert.equal(initial.modules[0].installed.nextjs, '15.4.0');
+  for (const key of ['orm:prisma', 'infra:kubernetes', 'tool:figma', 'ui:shadcn']) {
+    assert.ok(initial.keys.includes(key), initial.keys.join(', '));
+  }
+  project.put('package.json', '{"dependencies":{"next":"^15.0.0","pg":"8","@prisma/client":"6","three":"^0.177"}}');
+  project.put('src/scene.js', 'import { Scene } from "three";\nexport const scene = new Scene();\n');
+  const update = stack(project);
+  assert.equal(update.context.manifestsChanged, true);
+  assert.deepEqual(update.context.changedKeys, ['graphics:threejs']);
+  assert.deepEqual(stack(project, 'src').context.changedPaths, ['src/scene.js']);
+});
+
+test('check-ui allows a documented effect without disabling unrelated checks', t => {
+  const project = fixture(t);
+  project.put('design.md', template.replace('"claims": {}',
+    '"claims": {}, "allowedEffects": [{"file":"hero.css","effect":"gradient","reason":"Approved reference"}]'));
+  project.put('hero.css', '.hero { background: linear-gradient(var(--start), var(--end)); }\n');
+  project.put('panel.css', '.panel { background: linear-gradient(var(--start), var(--end)); }\n');
+  assert.equal(project.run(checkUI, 'hero.css').status, 0);
+  assert.match(project.run(checkUI, 'panel.css').stderr, /panel.css:1: gradient/);
+  project.put('hero.css', '.hero { background: linear-gradient(#fff, var(--end)); }\n');
+  assert.match(project.run(checkUI, 'hero.css').stderr, /use a color token/);
 });

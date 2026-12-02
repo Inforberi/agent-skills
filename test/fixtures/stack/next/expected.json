@@ -1,1 +1,1 @@
-{"keys":["concern:ui","framework:nextjs","framework:react","lang:typescript"],"checks":{".":["pnpm run check"]},"skills":["nextjs","product-ui"]}
+{"keys":["concern:ui","framework:nextjs","framework:react","lang:typescript","ui:tailwind","ui:tokens"],"checks":{".":["pnpm run check"]},"skills":["nextjs","product-ui"]}

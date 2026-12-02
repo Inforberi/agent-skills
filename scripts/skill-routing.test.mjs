@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -165,4 +166,63 @@ test('a project lock cannot delegate approval to a file outside the project', t 
   const validation = target.run('skill-lock', ['validate']);
   assert.equal(validation.status, 1, validation.stderr);
   assert.match(validation.stderr, /resolve inside the project/);
+});
+
+test('routing adds newly relevant profiles without reopening those already loaded', t => {
+  const target = project(t);
+  assert.equal(target.run('skill-lock', ['init']).status, 0);
+  assert.deepEqual(JSON.parse(target.run('skill-lock', ['route', 'concern:ui']).stdout), ['product-ui']);
+  const reroute = target.run('skill-lock', ['route', 'concern:ui', 'db:postgresql', 'graphics:threejs', '--loaded', 'product-ui']);
+  assert.equal(reroute.status, 0, reroute.stderr);
+  assert.deepEqual(JSON.parse(reroute.stdout), ['postgresql']);
+});
+
+test('initialization adds missing bundled profiles without approving new external sources', t => {
+  const target = project(t);
+  const path = join(target.cwd, 'skills.lock');
+  const custom = { ...seed.skills[0], maxTokens: 550 };
+  writeFileSync(path, JSON.stringify({ version: 1, skills: [custom] }));
+  assert.equal(target.run('skill-lock', ['init']).status, 0);
+  const expected = [custom, ...seed.skills.slice(1).filter(skill => skill.source === 'bundle')];
+  assert.deepEqual(JSON.parse(readFileSync(path, 'utf8')).skills, expected);
+});
+
+test('doctor verifies installed provenance and update preserves local changes', t => {
+  const target = project(t);
+  assert.equal(target.run('skill-lock', ['init']).status, 0);
+  const directory = join(target.cwd, '.agents', 'skills', 'product-ui');
+  mkdirSync(directory, { recursive: true });
+  const content = '# Fixture\n';
+  writeFileSync(join(directory, 'SKILL.md'), content);
+  const previous = 'a'.repeat(40);
+  const metadata = { version: 1, skills: { 'product-ui': { source: 'Inforberi/agent-skills', ref: previous,
+    computedHash: createHash('sha256').update('SKILL.md').update(content).digest('hex') } } };
+  const receipt = join(target.cwd, 'skills-lock.json');
+  writeFileSync(receipt, JSON.stringify(metadata));
+  const args = ['--agent', 'codex', '--revision', revision, 'product-ui'];
+  const old = target.run('skill-lock', ['doctor', ...args]);
+  assert.equal(old.status, 1, old.stderr);
+  assert.deepEqual(JSON.parse(old.stdout), [{ name: 'product-ui', status: 'revision-mismatch', expected: revision, installed: previous }]);
+  const pending = target.run('skill-lock', ['update', '--dry-run', ...args]);
+  assert.equal(pending.status, 0, pending.stderr);
+  assert.ok(JSON.parse(pending.stdout)[0].includes('https://github.com/Inforberi/agent-skills.git#' + revision));
+  const bin = join(target.cwd, 'bin');
+  mkdirSync(bin);
+  const fake = join(bin, 'npx');
+  const env = { ...process.env, PATH: bin + ':' + process.env.PATH };
+  writeFileSync(fake, '#!/bin/sh\nexit 0\n');
+  chmodSync(fake, 0o755);
+  const noChange = target.run('skill-lock', ['update', ...args], { env });
+  assert.equal(noChange.status, 1, noChange.stderr);
+  assert.match(noChange.stderr, /Update verification failed/);
+  metadata.skills['product-ui'].ref = revision;
+  writeFileSync(join(target.cwd, 'receipt-next.json'), JSON.stringify(metadata));
+  writeFileSync(fake, '#!/bin/sh\ncp receipt-next.json skills-lock.json\n');
+  const updated = target.run('skill-lock', ['update', ...args], { env });
+  assert.equal(updated.status, 0, updated.stderr);
+  assert.equal(target.run('skill-lock', ['doctor', ...args]).status, 0);
+  writeFileSync(join(directory, 'SKILL.md'), content + 'Local edit\n');
+  const blocked = target.run('skill-lock', ['update', '--dry-run', ...args]);
+  assert.equal(blocked.status, 1);
+  assert.match(blocked.stderr, /product-ui \(modified\)/);
 });
