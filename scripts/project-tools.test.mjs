@@ -220,3 +220,32 @@ test('check-ui allows a documented effect without disabling unrelated checks', t
   project.put('hero.css', '.hero { background: linear-gradient(#fff, var(--end)); }\n');
   assert.match(project.run(checkUI, 'hero.css').stderr, /use a color token/);
 });
+
+test('reports literal dynamic imports and net dependency changes in the selected module', t => {
+  const project = fixture(t);
+  project.git('init');
+  project.put('app/package.json', '{"dependencies":{"removed-package":"1","kept-package":"1"}}');
+  project.put('app/features.js', 'export const original = true;\n');
+  project.put('app/composer.json', '{"require":{"vendor/old":"^1"}}');
+  project.put('neighbor/package.json', '{"dependencies":{"old":"1"}}');
+  project.git('add', '.');
+  project.git('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', '-c', 'commit.gpgSign=false', 'commit', '-m', 'fixture');
+  project.put('app/package.json', '{"dependencies":{"kept-package":"2"},"optionalDependencies":{"added-package":"1"}}');
+  project.git('add', 'app/package.json');
+  project.put('app/features.js', [
+    'const preview = () => import("three/addons");',
+    'const adapter = wrap(require("@prisma/client"));',
+    'const note = "import(\'express\')"; // require("next")',
+  ].join('\n'));
+  rmSync(join(project.root, 'app/composer.json'));
+  project.put('app/tools/package.json', '{"devDependencies":{"vitest":"4"}}');
+  project.put('neighbor/package.json', '{"dependencies":{"vite":"1"}}');
+
+  const { context } = stack(project, 'app');
+  assert.deepEqual(context.changedKeys, ['graphics:threejs', 'orm:prisma', 'test:vitest']);
+  assert.deepEqual(context.dependencyChanges, [
+    { file: 'app/composer.json', added: [], removed: ['vendor/old'] },
+    { file: 'app/package.json', added: ['added-package'], removed: ['removed-package'] },
+    { file: 'app/tools/package.json', added: ['vitest'], removed: [] },
+  ]);
+});

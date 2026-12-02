@@ -18,13 +18,17 @@
 | --- | --- | --- |
 | `apple-design` | Жесты, панели, пространственная обратная связь и прерываемое движение. | Используйте установленный скилл, если он есть в агенте. Для платформенных паттернов см. [Apple Human Interface Guidelines](https://developer.apple.com/design/human-interface-guidelines/). |
 | `mobile-native` | Сенсорный ввод, прокрутка, viewport и клавиатура мобильного браузера. | Используйте установленный скилл, если он есть в агенте. |
-| `impeccable` | Визуальное направление, варианты до кода, полировка и аудит. | [pbakaus/impeccable](https://github.com/pbakaus/impeccable). |
-| `frontend-design` | Выбор композиции и визуального направления для нового экрана. | Используйте установленный скилл или [anthropics/skills](https://github.com/anthropics/skills/tree/main/skills/frontend-design). |
+| `impeccable` | Точечная критика и полировка. Согласуйте его требования к контекстным документам с действующим дизайн-контрактом. | [pbakaus/impeccable](https://github.com/pbakaus/impeccable). |
+| `frontend-design` | Альтернатива для визуального направления и композиции нового экрана. Проверьте согласованность с системой проекта. | [anthropics/skills](https://github.com/anthropics/skills/tree/main/skills/frontend-design). |
 | `unslop` | Автоматически при переносе, визуальной правке или ревью макета. Playwright нужен для снимков живого сайта и видео. | [Дамир Соколовский, CC BY 4.0](https://github.com/heydamir/unslop/tree/620163eedb3529d9cd23a3994ed8d287d06f760d) · [Маршрут по макету](../skills/setup-agent-skills/references/mockup-review.md) |
 | `web-design-guidelines` | Целевое ревью доступности и реализации интерфейса. | [vercel-labs/agent-skills](https://github.com/vercel-labs/agent-skills/tree/main/skills/web-design-guidelines). |
 | `playwright-cli` | Интерактивные браузерные сценарии и скриншоты по разрешению пользователя, когда проверок проекта недостаточно. | [microsoft/playwright-cli](https://github.com/microsoft/playwright-cli#installation). Скиллу требуется соответствующая CLI. |
 | `openpencil-workflow` | Замеры кадра и сверка дизайна через локальный OpenPencil MCP. Подключайте для задач в OpenPencil. | [Профиль этого набора](../skills/openpencil-workflow/SKILL.md). Для справки по инструментам доступен [официальный скилл `open-pencil`](https://github.com/open-pencil/open-pencil/tree/master/skills/open-pencil). |
 | `figma-design-to-code` | Получение точного контекста и сопоставлений для реализации по Figma. | Используйте установленную интеграцию Figma и её штатный процесс. |
+
+Выбирайте один профиль визуального направления или критики для конкретного вопроса. Включайте новый профиль в проектный lock после проверки совместимости и одобрения источника. [Поиск и одобрение](../skills/setup-agent-skills/references/discovery.md)
+
+Для референсов используйте веб-поиск или доступный Mobbin MCP. Начинайте поиск компонентов с исходников, дополняйте его Storybook или Code Connect, если они уже есть в проекте. [Mobbin MCP](https://mobbin.com/mcp) · [Storybook MCP](https://storybook.js.org/docs/ai/reference/mcp-server) · [Figma Code Connect](https://developers.figma.com/docs/figma-mcp-server/code-connect-integration/)
 
 ## Профили стека
 

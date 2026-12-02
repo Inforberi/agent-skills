@@ -5,6 +5,7 @@ import { parseArgs } from 'node:util';
 
 const ignored = /(^|\/)(?:\.[^/]+|node_modules|vendor|dist|build|target|coverage|__pycache__|fixtures|__fixtures__)(\/|$)/;
 const source = /\.(?:go|[cm]?[jt]sx?|py|rs|java|kt|cs|php|exs?|sql|css|scss|html|svelte|vue)$/i;
+const jsSource = /\.(?:[cm]?[jt]sx?|svelte|vue)$/i;
 const ui = /\.(?:[jt]sx|css|scss|html|svelte|vue)$/i;
 const data = /(?:\.(?:sql|prisma)$|(?:^|\/)(?:migrations|prisma)\/|(?:^|\/)sqlc\.ya?ml$)/i;
 const security = /(?:^|[\W_])(?:auth(?:entication|orization)?|tokens?|sessions?|permissions?|csrf|jwt)(?=$|[\W_])|(?:auth|verify|validate)(?:Token|Session|Permission)/i;
@@ -66,6 +67,36 @@ function packageJson(contents) {
   } catch {
     return {};
   }
+}
+
+function dependencyManifest(file, text) {
+  if (!text) return {};
+  try {
+    const manifest = JSON.parse(text);
+    if (!manifest || typeof manifest !== 'object' || Array.isArray(manifest)) return null;
+    return file.endsWith('composer.json')
+      ? { ...manifest.require, ...manifest['require-dev'] }
+      : { ...manifest.dependencies, ...manifest.devDependencies, ...manifest.peerDependencies, ...manifest.optionalDependencies };
+  } catch {
+    return null;
+  }
+}
+
+function nodeKey(specifier) {
+  const dependency = specifier.split('/').slice(0, specifier.startsWith('@') ? 2 : 1).join('/');
+  if (!Object.hasOwn(nodeTechnologies, dependency)) return null;
+  const technology = nodeTechnologies[dependency];
+  return technologyKeys.get(technology) ?? 'lang:' + technology;
+}
+
+function importedPackages(line) {
+  const staticImport = line.match(/^\s*(?:import\b(?!\s*\()[^'"]*?|(?:export\s*(?:\*|{)[^'"]*|})\s+from\s+)['"]([^'"]+)['"]/);
+  const packages = staticImport ? [staticImport[1]] : [];
+  const tokens = /\b(?:import|require)\s*\(\s*(['"])([^'"\\]+)\1\s*\)|(["'`])(?:\\.|(?!\3)[^\\])*\3|\/\/.*|\/\*[\s\S]*?(?:\*\/|$)/g;
+  for (const match of line.matchAll(tokens)) {
+    if (match[2]) packages.push(match[2]);
+  }
+  return packages;
 }
 
 function inScope(path, scope) {
@@ -238,6 +269,7 @@ function main() {
   const concerns = new Set();
   const changedPaths = new Set();
   const changedKeys = new Set();
+  const dependencyChanges = [];
   const inspectChange = (file, lines) => {
     if (!touches(file) || !included(file)) return;
     changedPaths.add(file);
@@ -249,12 +281,10 @@ function main() {
     for (const line of lines) {
       if (/\bgetContext\s*\(\s*['"]2d['"]/.test(line)) changedKeys.add('graphics:canvas');
       if (/\bgetContext\s*\(\s*['"](?:webgl2?|experimental-webgl)['"]/.test(line)) changedKeys.add('graphics:webgl');
-      const imported = line.match(/^\s*(?:import\b[^'"]*?|(?:export\s*(?:\*|{)[^'"]*|})\s+from\s+|(?:const|let|var)\s+[^=]+?=\s*require\(\s*)['"]([^'"]+)['"]/);
-      if (!imported) continue;
-      const dependency = imported[1].split('/').slice(0, imported[1].startsWith('@') ? 2 : 1).join('/');
-      if (Object.hasOwn(nodeTechnologies, dependency)) {
-        const technology = nodeTechnologies[dependency];
-        changedKeys.add(technologyKeys.get(technology) ?? 'lang:' + technology);
+      if (!jsSource.test(file)) continue;
+      for (const name of importedPackages(line)) {
+        const key = nodeKey(name);
+        if (key) changedKeys.add(key);
       }
     }
   };
@@ -275,6 +305,30 @@ function main() {
   }
   for (const file of untracked) {
     if (touches(file) && included(file)) inspectChange(file, source.test(file) ? read(root, file).split('\n') : []);
+  }
+  for (const file of [...changedPaths].sort()) {
+    if (!/(?:^|\/)(?:package|composer)\.json$/.test(file)) continue;
+    let previous = '';
+    if (repository) {
+      try {
+        previous = git(['show', 'HEAD:' + file], root);
+      } catch (error) {
+        if (error.status !== 128 || !/(?:invalid object name 'HEAD'|path .* (?:does not exist|exists on disk, but not) in 'HEAD')/i.test(error.stderr ?? '')) throw error;
+      }
+    }
+    const before = dependencyManifest(file, previous);
+    const after = dependencyManifest(file, read(root, file));
+    if (!before || !after) continue;
+    const added = Object.keys(after).filter(name => !Object.hasOwn(before, name)).sort();
+    const removed = Object.keys(before).filter(name => !Object.hasOwn(after, name)).sort();
+    if (!added.length && !removed.length) continue;
+    dependencyChanges.push({ file, added, removed });
+    if (file.endsWith('package.json')) {
+      for (const name of [...added, ...removed]) {
+        const key = nodeKey(name);
+        if (key) changedKeys.add(key);
+      }
+    }
   }
 
   const stacks = new Set([...modules.values()].flatMap(module => Object.keys(module.stacks)));
@@ -300,7 +354,7 @@ function main() {
   const moduleList = [...modules.values()];
   const appCount = moduleList.filter(module => Object.keys(module.stacks).some(stack => !/^(?:ci|infra|tool):/.test(technologyKeys.get(stack) ?? ''))).length;
   const result = { modules: moduleList, layers: [...layers].sort(), concerns: [...concerns].sort(), keys: [...keys].sort(),
-    context: { scope: scopes, changedPaths: [...changedPaths].sort(), changedKeys: [...changedKeys].sort(),
+    context: { scope: scopes, changedPaths: [...changedPaths].sort(), changedKeys: [...changedKeys].sort(), dependencyChanges,
       manifestsChanged: [...changedPaths].some(file => /(?:^|\/)(?:package\.json|go\.mod|Cargo\.toml|pyproject\.toml|pom\.xml|build\.gradle(?:\.kts)?|[^/]+\.csproj|composer\.json|mix\.exs|[^/]+-lock\.(?:json|yaml)|Cargo\.lock|uv\.lock|yarn\.lock)$/.test(file)),
       architecture: appCount > 1 ? 'multi-module' : moduleList.length ? 'single-module' : 'unknown',
     },

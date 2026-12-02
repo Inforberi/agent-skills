@@ -134,7 +134,10 @@ function diagnose(approved, names, options) {
   const root = directories[options.agent];
   const path = 'skills-lock.json';
   const records = existsSync(path) ? JSON.parse(readFileSync(path, 'utf8')).skills : {};
-  const selected = names.length ? choose(approved, names) : [...approved.values()].filter(skill => existsSync(join(root, skill.name, 'SKILL.md')));
+  const otherRoots = Object.values(directories).filter(directory => directory !== root);
+  const selected = names.length ? choose(approved, names) : [...approved.values()].filter(skill =>
+    existsSync(join(root, skill.name)) || (Object.hasOwn(records ?? {}, skill.name)
+      && !otherRoots.some(directory => existsSync(join(directory, skill.name, 'SKILL.md')))));
   return selected.map(skill => {
     const directory = join(root, skill.name);
     const expected = approvedSource(skill, options);

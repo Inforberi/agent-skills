@@ -226,3 +226,24 @@ test('doctor verifies installed provenance and update preserves local changes', 
   assert.equal(blocked.status, 1);
   assert.match(blocked.stderr, /product-ui \(modified\)/);
 });
+
+test('doctor reports approved installations that disappeared from disk', t => {
+  const target = project(t);
+  assert.equal(target.run('skill-lock', ['init']).status, 0);
+  writeFileSync(join(target.cwd, 'skills-lock.json'), JSON.stringify({ version: 1, skills: {
+    'product-ui': { source: 'Inforberi/agent-skills', ref: revision },
+    'unrelated-skill': { source: 'example/other' },
+  } }));
+  const args = ['doctor', '--agent', 'codex', '--revision', revision];
+  const missing = target.run('skill-lock', args);
+  assert.equal(missing.status, 1, missing.stderr);
+  assert.deepEqual(JSON.parse(missing.stdout), [
+    { name: 'product-ui', status: 'missing', expected: revision, installed: revision },
+  ]);
+
+  const otherClient = join(target.cwd, '.claude', 'skills', 'product-ui');
+  mkdirSync(otherClient, { recursive: true });
+  writeFileSync(join(otherClient, 'SKILL.md'), '# Fixture\n');
+  assert.deepEqual(JSON.parse(target.run('skill-lock', args).stdout), []);
+  assert.equal(JSON.parse(target.run('skill-lock', [...args, 'product-ui']).stdout)[0].status, 'missing');
+});
