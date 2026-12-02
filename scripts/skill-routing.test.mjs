@@ -1,0 +1,168 @@
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import test from 'node:test';
+import { fileURLToPath } from 'node:url';
+
+const setup = new URL('../skills/setup-agent-skills/', import.meta.url);
+const script = name => fileURLToPath(new URL('scripts/' + name + '.mjs', setup));
+const seed = JSON.parse(readFileSync(new URL('assets/skills.lock', setup), 'utf8'));
+const revision = '1234567890abcdef1234567890abcdef12345678';
+const fixtures = new URL('../test/fixtures/stack/', import.meta.url);
+
+function project(t) {
+  const cwd = mkdtempSync(join(tmpdir(), 'agent-skills-routing-'));
+  t.after(() => rmSync(cwd, { recursive: true, force: true }));
+  return {
+    cwd,
+    run(tool, args, options = {}) {
+      const result = spawnSync(process.execPath, [script(tool), ...args], { cwd, encoding: 'utf8', ...options });
+      assert.ifError(result.error);
+      return result;
+    },
+  };
+}
+
+for (const name of ['go', 'next', 'python', 'rust', 'monorepo']) {
+  test(`detects and routes the ${name} fixture`, t => {
+    const target = project(t);
+    const files = new URL(name + '/', fixtures);
+    const expected = JSON.parse(readFileSync(new URL('expected.json', files), 'utf8'));
+    cpSync(fileURLToPath(files), target.cwd, { recursive: true });
+    const detect = target.run('detect-stack', ['--json']);
+    assert.equal(detect.status, 0, detect.stderr);
+    const stack = JSON.parse(detect.stdout);
+    assert.deepEqual(stack.keys, expected.keys);
+    assert.deepEqual(Object.fromEntries(stack.modules.map(module => [module.path, module.checks])), expected.checks);
+    assert.equal(target.run('skill-lock', ['init']).status, 0);
+    const route = target.run('skill-lock', ['route', ...stack.keys]);
+    assert.equal(route.status, 0, route.stderr);
+    assert.deepEqual(JSON.parse(route.stdout), expected.skills);
+  });
+}
+
+test('reuses an approved external entry and leaves the existing lock intact', t => {
+  const target = project(t);
+  const external = { name: 'python-fixture', source: 'https://github.com/example/python-skills', revision, license: 'MIT',
+    maxTokens: 650, keys: ['lang:python'] };
+  const existing = JSON.stringify({ version: 1, skills: [...seed.skills, external] });
+  const path = join(target.cwd, 'skills.lock');
+  writeFileSync(path, existing);
+  assert.equal(target.run('skill-lock', ['init']).status, 0);
+  assert.equal(readFileSync(path, 'utf8'), existing);
+  const route = target.run('skill-lock', ['route', 'lang:python', 'task:design-review']);
+  assert.deepEqual(JSON.parse(route.stdout), ['python-fixture']);
+
+  const install = target.run('skill-lock', ['install', '--agent', 'codex', '--dry-run', 'python-fixture']);
+  assert.equal(install.status, 0, install.stderr);
+  assert.deepEqual(JSON.parse(install.stdout)[0], ['npx', '--yes', 'skills@1.7.4', 'add',
+    'https://github.com/example/python-skills.git#' + revision, '--agent', 'codex', '--skill', 'python-fixture', '--yes']);
+});
+
+test('rejects unknown, unpinned and unrequested entries before invoking the installer', t => {
+  const target = project(t);
+  const bin = join(target.cwd, 'bin');
+  mkdirSync(bin);
+  const fake = join(bin, 'npx');
+  writeFileSync(fake, '#!/bin/sh\nprintf "%s\\n" "$@" > installer-called\n');
+  chmodSync(fake, 0o755);
+  const env = { ...process.env, PATH: bin + ':' + process.env.PATH };
+  const base = ['install', '--agent', 'codex', '--revision', revision];
+  const options = { env };
+  assert.equal(target.run('skill-lock', [...base, 'deliver-feature'], options).status, 1);
+  assert.equal(target.run('skill-lock', ['init']).status, 0);
+
+  const unknown = target.run('skill-lock', [...base, 'deliver-feature', 'unknown'], options);
+  assert.equal(unknown.status, 1);
+  assert.match(unknown.stderr, /not approved/);
+  const path = join(target.cwd, 'skills.lock');
+  const current = JSON.parse(readFileSync(path, 'utf8'));
+  current.skills.push({ name: 'manual-review', source: 'https://github.com/example/design-skills', revision,
+    license: 'MIT', maxTokens: 700, keys: ['task:mockup'], explicit: true });
+  writeFileSync(path, JSON.stringify(current));
+  const implicit = target.run('skill-lock', [...base, 'manual-review'], options);
+  assert.equal(implicit.status, 1);
+  assert.match(implicit.stderr, /explicit request/);
+  assert.ok(!existsSync(join(target.cwd, 'installer-called')));
+
+  const allowed = target.run('skill-lock', ['install', '--agent', 'codex', 'unslop'], options);
+  assert.equal(allowed.status, 0, allowed.stderr);
+  assert.match(readFileSync(join(target.cwd, 'installer-called'), 'utf8'), /heydamir\/unslop\.git#620163e[a-f0-9]{33}\n/);
+  current.skills.find(skill => skill.name === 'unslop').revision = 'main';
+  writeFileSync(path, JSON.stringify(current));
+  const unpinned = target.run('skill-lock', [...base, 'unslop'], options);
+  assert.equal(unpinned.status, 1);
+  assert.match(unpinned.stderr, /Invalid lock entry/);
+});
+
+test('Unslop routes automatically for mockups and stays out of ordinary UI tasks', t => {
+  const target = project(t);
+  assert.equal(target.run('skill-lock', ['init']).status, 0);
+  for (const [keys, expected] of [
+    [['task:build-from-design', 'concern:ui'], ['product-ui', 'build-from-design', 'unslop']],
+    [['task:mockup'], ['unslop']],
+    [['framework:nextjs', 'concern:ui'], ['nextjs', 'product-ui']],
+  ]) {
+    const route = target.run('skill-lock', ['route', ...keys]);
+    assert.equal(route.status, 0, route.stderr);
+    assert.deepEqual(JSON.parse(route.stdout), expected);
+  }
+});
+
+test('initialization upgrades the previous default Unslop route and respects project overrides', t => {
+  const target = project(t);
+  const lock = structuredClone(seed);
+  const old = lock.skills.find(skill => skill.name === 'unslop');
+  old.keys = ['task:design-review'];
+  old.explicit = true;
+  const path = join(target.cwd, 'skills.lock');
+  writeFileSync(path, JSON.stringify(lock));
+  const updated = target.run('skill-lock', ['init']);
+  assert.equal(updated.status, 0, updated.stderr);
+  assert.deepEqual(JSON.parse(readFileSync(path, 'utf8')), seed);
+  const custom = JSON.stringify({ ...lock, skills: lock.skills.map(skill =>
+    skill.name === 'unslop' ? { ...skill, maxTokens: 9000 } : skill) });
+  writeFileSync(path, custom);
+  assert.equal(target.run('skill-lock', ['init']).status, 0);
+  assert.equal(readFileSync(path, 'utf8'), custom);
+});
+
+test('optional hook reports scoped stack and preserves bounded failure diagnostics', t => {
+  const target = project(t);
+  mkdirSync(join(target.cwd, 'app'));
+  writeFileSync(join(target.cwd, 'app', 'Cargo.toml'), '[package]\nrust-version = "1.85"');
+  const sessionInput = JSON.stringify({ cwd: target.cwd, hook_event_name: 'SessionStart' });
+  const session = target.run('project-hook', ['session', 'app'], { input: sessionInput });
+  assert.equal(session.status, 0, session.stderr);
+  assert.match(JSON.parse(session.stdout).hookSpecificOutput.additionalContext, /lang:rust/);
+  assert.deepEqual(JSON.parse(readFileSync(join(target.cwd, '.agent', 'stack.json'), 'utf8')).keys, ['lang:rust']);
+
+  const runner = join(target.cwd, 'quick check.sh');
+  const changeInput = JSON.stringify({ cwd: target.cwd, hook_event_name: 'PostToolUse', tool_name: 'apply_patch' });
+  writeFileSync(runner, 'printf "output\\n"\npwd > hook-ran\n');
+  const quiet = target.run('project-hook', ['after-edit', runner, 'app'], { input: changeInput });
+  assert.equal(quiet.status, 0, quiet.stderr);
+  assert.equal(quiet.stdout, '');
+  assert.ok(existsSync(join(target.cwd, 'app', 'hook-ran')));
+
+  writeFileSync(runner, 'echo beginning\ni=0\nwhile [ "$i" -lt 24 ]; do echo line; i=$((i + 1)); done\necho lint-failure >&2\nexit 9\n');
+  const bad = target.run('project-hook', ['after-edit', runner, 'app'], { input: changeInput });
+  assert.equal(bad.status, 0, bad.stderr);
+  const context = JSON.parse(bad.stdout).hookSpecificOutput;
+  assert.equal(context.hookEventName, 'PostToolUse');
+  assert.match(context.additionalContext, /\(9\).*\n[\s\S]*lint-failure/);
+  assert.ok(!context.additionalContext.includes('beginning'));
+});
+
+test('a project lock cannot delegate approval to a file outside the project', t => {
+  const target = project(t);
+  const other = project(t);
+  const lock = join(other.cwd, 'skills.lock');
+  writeFileSync(lock, JSON.stringify(seed));
+  symlinkSync(lock, join(target.cwd, 'skills.lock'));
+  const validation = target.run('skill-lock', ['validate']);
+  assert.equal(validation.status, 1, validation.stderr);
+  assert.match(validation.stderr, /resolve inside the project/);
+});

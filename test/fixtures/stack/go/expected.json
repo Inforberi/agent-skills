@@ -1,0 +1,1 @@
+{"keys":["db:postgresql","lang:go"],"checks":{".":["go test ./...","make check"]},"skills":["go-backend","postgresql"]}

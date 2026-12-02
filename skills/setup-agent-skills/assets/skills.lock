@@ -1,0 +1,18 @@
+{
+  "version": 1,
+  "skills": [
+    {"name":"setup-agent-skills","source":"bundle","revision":"bundle","license":"LicenseRef-Repository","maxTokens":700,"keys":[]},
+    {"name":"deliver-feature","source":"bundle","revision":"bundle","license":"LicenseRef-Repository","maxTokens":700,"keys":[]},
+    {"name":"ponytail","source":"bundle","revision":"bundle","license":"MIT","maxTokens":777,"keys":[]},
+    {"name":"go-backend","source":"bundle","revision":"bundle","license":"LicenseRef-Repository","maxTokens":700,"keys":["lang:go"]},
+    {"name":"postgresql","source":"bundle","revision":"bundle","license":"LicenseRef-Repository","maxTokens":700,"keys":["db:postgresql"]},
+    {"name":"nextjs","source":"bundle","revision":"bundle","license":"LicenseRef-Repository","maxTokens":700,"keys":["framework:nextjs"]},
+    {"name":"sveltekit","source":"bundle","revision":"bundle","license":"LicenseRef-Repository","maxTokens":700,"keys":["framework:sveltekit"]},
+    {"name":"product-ui","source":"bundle","revision":"bundle","license":"LicenseRef-Repository","maxTokens":700,"keys":["concern:ui"]},
+    {"name":"design-system","source":"bundle","revision":"bundle","license":"LicenseRef-Repository","maxTokens":700,"keys":["task:design-system"]},
+    {"name":"design-from-brief","source":"bundle","revision":"bundle","license":"LicenseRef-Repository","maxTokens":700,"keys":["task:design-from-brief"]},
+    {"name":"build-from-design","source":"bundle","revision":"bundle","license":"LicenseRef-Repository","maxTokens":700,"keys":["task:build-from-design"]},
+    {"name":"openpencil-workflow","source":"bundle","revision":"bundle","license":"LicenseRef-Repository","maxTokens":700,"keys":["tool:openpencil"]},
+    {"name":"unslop","source":"https://github.com/heydamir/unslop","revision":"620163eedb3529d9cd23a3994ed8d287d06f760d","license":"CC-BY-4.0","maxTokens":8000,"keys":["task:build-from-design","task:mockup"]}
+  ]
+}

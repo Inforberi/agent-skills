@@ -1,0 +1,178 @@
+import assert from 'node:assert/strict';
+import { execFileSync, spawnSync } from 'node:child_process';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import test from 'node:test';
+import { fileURLToPath } from 'node:url';
+
+const detector = fileURLToPath(new URL('../skills/setup-agent-skills/scripts/detect-stack.mjs', import.meta.url));
+const checkUI = fileURLToPath(new URL('../skills/product-ui/scripts/check-ui.mjs', import.meta.url));
+const template = readFileSync(new URL('../skills/product-ui/templates/design.md', import.meta.url), 'utf8');
+
+function fixture(t) {
+  const root = mkdtempSync(join(tmpdir(), 'agent-skills-tools-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  return {
+    root,
+    put(file, content) {
+      const path = join(root, file);
+      mkdirSync(dirname(path), { recursive: true });
+      writeFileSync(path, content);
+    },
+    git(...args) {
+      return execFileSync('git', args, { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+    },
+    run(script, ...args) {
+      const result = spawnSync(process.execPath, [script, ...args], { cwd: root, encoding: 'utf8' });
+      assert.ifError(result.error);
+      return result;
+    },
+  };
+}
+
+function stack(project, ...args) {
+  const result = project.run(detector, '--json', ...args);
+  assert.equal(result.status, 0, result.stderr);
+  return JSON.parse(result.stdout);
+}
+
+test('detects monorepo modules and scoped commands without executing them', t => {
+  const project = fixture(t);
+  project.git('init');
+  project.put('pnpm-lock.yaml', 'lockfileVersion: "9.0"\n');
+  project.put('apps/web app/package.json', JSON.stringify({
+    dependencies: { next: '15.4.0', react: '^19.0', tailwindcss: '^4.0' },
+    devDependencies: { typescript: '^5.0' },
+    scripts: { check: 'touch RUN_UNEXPECTED', build: 'next build' },
+  }));
+  project.put('apps/web app/tokens.css', ':root { --radius: 8px; }\n');
+  project.put('api/go.mod', 'module example.invalid/api\n\ngo 1.24.0\nrequire github.com/jackc/pgx/v5 v5.0.0\n');
+  project.put('api/Makefile', 'check:\n\ttouch RUN_UNEXPECTED\n');
+  project.put('.gitignore', 'ignored/\n');
+  project.put('ignored/package.json', '{"dependencies":{"vue":"*"}}');
+  project.put('.github/workflows/release.yml', 'jobs:\n  test:\n    defaults:\n      run:\n        working-directory: api\n    steps:\n      - run: make test\n');
+
+  const all = stack(project);
+  assert.deepEqual(all.keys, ['concern:ui', 'db:postgresql', 'framework:nextjs', 'framework:react', 'lang:go', 'lang:typescript']);
+  assert.deepEqual(all.modules.map(module => module.path), ['.', 'api', 'apps/web app']);
+  assert.deepEqual(all.modules[0].checks, []);
+  assert.equal(all.modules[1].stacks.go, '1.24.0');
+  assert.deepEqual(all.modules[1].checks, ['make check']);
+  assert.equal(all.modules[2].stacks.nextjs, '15.4.0');
+  assert.deepEqual(all.modules[2].layers, ['tailwind', 'tokens']);
+  assert.deepEqual(all.modules[2].checks, ['pnpm run check', 'pnpm run build']);
+
+  const selected = stack(project, '--write', 'apps/web app');
+  assert.deepEqual(selected.keys, ['concern:ui', 'framework:nextjs', 'framework:react', 'lang:typescript']);
+  assert.deepEqual(JSON.parse(readFileSync(join(project.root, '.agent/stack.json'), 'utf8')), selected);
+  assert.ok(!existsSync(join(project.root, 'RUN_UNEXPECTED')));
+  assert.equal(project.run(detector, 'apps/web app').stdout.trimEnd().split('\n').length, 5);
+});
+
+test('detects staged, unstaged and untracked changes in the requested scope', t => {
+  const project = fixture(t);
+  project.git('init');
+  project.put('api/main.go', 'package api\n');
+  project.put('api/session.go', 'package api\n');
+  project.put('web/app.tsx', '<div />\n');
+  project.git('add', '.');
+  project.git('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', '-c', 'commit.gpgSign=false', 'commit', '-m', 'fixture');
+  const clean = stack(project);
+  assert.deepEqual(clean.concerns, []);
+  assert.deepEqual(clean.keys, ['concern:ui']);
+
+  project.put('api/main.go', 'package api\nfunc work() { go func() {}() }\n');
+  project.git('add', 'api/main.go');
+  rmSync(join(project.root, 'api/session.go'));
+  project.put('api/migrations/change.sql', 'SELECT 1;\n');
+  project.put('web/app.tsx', '<main />\n');
+  assert.deepEqual(stack(project, 'api').concerns, ['concurrency', 'data', 'security']);
+  assert.deepEqual(stack(project, 'web').concerns, ['ui']);
+});
+
+test('detects language versions in folders without Git and writes no snapshot by default', t => {
+  const project = fixture(t);
+  project.put('worker/pyproject.toml', '[project]\nrequires-python = ">=3.12"\n');
+  project.put('native/Cargo.toml', '[package]\nrust-version = "1.85"\n');
+  project.put('db/compose.yaml', 'services:\n  db:\n    image: postgres:17\n');
+  project.put('db/Taskfile.yml', 'version: "3"\ntasks:\n  check:\n    cmds: [echo checking]\n');
+  const result = stack(project);
+  assert.deepEqual(result.keys, ['db:postgresql', 'lang:python', 'lang:rust']);
+  assert.equal(result.modules[0].stacks.postgresql, null);
+  assert.deepEqual(result.modules[0].checks, ['task check']);
+  assert.equal(result.modules[1].stacks.rust, '1.85');
+  assert.equal(result.modules[2].stacks.python, '>=3.12');
+  const python = stack(project, 'worker');
+  assert.deepEqual(python.modules.map(module => module.stacks), [{ python: '>=3.12' }]);
+  assert.deepEqual(python.keys, ['lang:python']);
+  assert.ok(!existsSync(join(project.root, '.agent')));
+});
+
+test('check-ui accepts token styles, design scales, and sourced claims', t => {
+  const project = fixture(t);
+  project.git('init');
+  project.put('design.md', template.replace('"claims": {}', '"claims": {"99,9%":"https://example.invalid/report"}'));
+  project.put('tokens.css', ':root { --accent: oklch(0.55 0.18 250); --radius-m: 8px; --font-size: 16px; --font-body: Inter, sans-serif; }\n');
+  project.put('page.css', '.row { color: var(--accent); margin: -4px 8px; padding: 8px; border-radius: var(--radius-m); font-family: var(--font-body), sans-serif; background: url(illustration.svg#abc); }\n');
+  project.put('page.tsx', '<div className="sm:gap-4 text-base bg-brand-500 [&>svg]:p-2 rounded-[var(--radius-m)]" style={{ fontSize: 16, padding: dynamic }}><p>Доступность 99,9%</p></div>\n');
+  project.put('node_modules/local/bad.css', '.a { color: #fff; }\n');
+
+  const result = project.run(checkUI);
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(result.stdout, '');
+});
+
+test('check-ui reports violations in styles and rendered markup with file locations', t => {
+  const project = fixture(t);
+  project.put('design.md', template);
+  project.put('other.css', '.row {\n  color: #aabbcc;\n  font-family: "Papyrus";\n  gap: 7px;\n  font-size: 19px;\n  border-radius: 12px 8px;\n  background: linear-gradient(red, blue);\n  backdrop-filter: blur(2px);\n  @apply rounded-3xl;\n}\n');
+  project.put('bad.tsx', '<div className="text-transparent bg-clip-text hover:shadow-2xl bg-[#aabbcc] text-2xl gap-5" style={{ fontSize: 19 }}>\n<p>{"🚀 Lorem John Doe, 10x"}</p><small> 99,9% </small>\n</div>\n');
+  project.put('section.svelte', '<div style="padding: 7px">Text</div>\n<style>div { color: rgb(0,0,0) }</style>\n');
+  project.put('ignored.css', '.x { color: #fff; }\n');
+
+  const result = project.run(checkUI, '--', 'other.css', 'bad.tsx', 'section.svelte');
+  assert.equal(result.status, 1, result.stderr);
+  for (const [file, messages] of Object.entries({
+    'other.css': ['2: use a color token', '3: font family', '4: spacing', '5: font size', '6: radius', '7: gradient', '8: gradient', '9: decorative utility'],
+    'bad.tsx': ['1: transparent clipped text', '1: arbitrary utility value', '1: font size utility', '1: spacing utility', '1: font size is outside', '2: emoji', '2: placeholder copy', '2: record the source for 10x', '2: record the source for 99,9%'],
+    'section.svelte': ['1: spacing', '2: use a color token'],
+  })) {
+    for (const message of messages) assert.ok(result.stderr.includes(file + ':' + message), result.stderr);
+  }
+  assert.ok(!result.stderr.includes('ignored.css'), result.stderr);
+});
+
+test('check-ui rejects a missing or invalid contract', t => {
+  const project = fixture(t);
+  assert.equal(project.run(checkUI).status, 1);
+  project.put('design.md', template.replace('"radius": "8px"', '"radius": ["8px","12px"]'));
+  const invalid = project.run(checkUI);
+  assert.equal(invalid.status, 1);
+  assert.match(invalid.stderr, /define fonts, spacing, fontSizes and one radius/);
+});
+
+test('check-ui inspects static classes in helpers, cva variants and templates', t => {
+  const project = fixture(t);
+  project.put('design.md', template);
+  project.put('good.tsx', [
+    '// cn("shadow-2xl") is a note',
+    'const note = "Mentioning cn(\'shadow-2xl\') in plain source"; // cn("bg-gradient-to-r")',
+    'const variants = cva("gap-4", { variants: { intent: { main: "bg-accent", quiet: "text-base" } } });',
+    'const card = clsx("p-2", enabled && "bg-brand-500");',
+    '<div className={`text-base ${enabled ? "gap-4" : "gap-2"}`} />',
+  ].join('\n'));
+  const good = project.run(checkUI, 'good.tsx');
+  assert.equal(good.status, 0, good.stderr);
+  project.put('bad.ts', [
+    'const hero = cn("text-transparent", "bg-clip-text", nested());',
+    'const classes = clsx("p-2", active && "backdrop-blur-lg");',
+    'const variants = cva("p-4", { variants: { tone: { bright: "bg-[#f0f]" } } });',
+    'const card = cn(`text-base ${active ? "shadow-2xl" : "gap-4"}`);',
+  ].join('\n'));
+  const bad = project.run(checkUI, 'bad.ts');
+  assert.equal(bad.status, 1, bad.stderr);
+  for (const [line, reason] of [[1, 'transparent clipped text'], [2, 'backdrop-blur-lg'], [3, 'arbitrary utility'], [4, 'shadow-2xl']]) {
+    assert.ok(bad.stderr.includes(`bad.ts:${line}:`) && bad.stderr.includes(reason), bad.stderr);
+  }
+});

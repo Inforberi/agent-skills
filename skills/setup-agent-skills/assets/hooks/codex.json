@@ -1,0 +1,20 @@
+{
+  "hooks": {
+    "SessionStart": [
+      {
+        "matcher": "^startup$",
+        "hooks": [
+          {"type":"command","command":"node \"/absolute/path/to/setup-agent-skills/scripts/project-hook.mjs\" session","timeout":30}
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "^apply_patch$",
+        "hooks": [
+          {"type":"command","command":"node \"/absolute/path/to/setup-agent-skills/scripts/project-hook.mjs\" after-edit \"/absolute/path/to/quick-check.sh\"","timeout":30}
+        ]
+      }
+    ]
+  }
+}

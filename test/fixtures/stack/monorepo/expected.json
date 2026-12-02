@@ -1,0 +1,1 @@
+{"keys":["concern:ui","framework:sveltekit","lang:go","lang:javascript"],"checks":{"api":["go test ./..."],"web":["npm run lint"]},"skills":["go-backend","sveltekit","product-ui"]}

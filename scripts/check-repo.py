@@ -1,3 +1,4 @@
+import json
 import re
 from pathlib import Path
 
@@ -5,6 +6,14 @@ from pathlib import Path
 root = Path(__file__).resolve().parents[1]
 skills = root / "skills"
 errors = []
+seed = skills / "setup-agent-skills/assets/skills.lock"
+if (root / "skills.lock").resolve() != seed:
+    errors.append("skills.lock must point to the seed distributed with setup-agent-skills")
+lock = json.loads(seed.read_text(encoding="utf-8"))
+registered = {item["name"] for item in lock["skills"] if item["source"] == "bundle"}
+bundled = {path.parent.name for path in skills.glob("*/SKILL.md")}
+if registered != bundled:
+    errors.append(f"Bundle profiles differ from skills.lock: {', '.join(sorted(registered ^ bundled))}")
 
 markdown = list(root.glob("*.md"))
 for folder in ("docs", "evals", "examples", "skills"):
@@ -38,4 +47,4 @@ for name in ("setup-agent-skills", "deliver-feature"):
 if errors:
     raise SystemExit("\n".join(errors))
 
-print("Markdown links and workflow profiles verified")
+print("Markdown links, workflow profiles and bundle lock verified")
