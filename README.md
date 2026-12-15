@@ -1,43 +1,163 @@
 # Agent Skills
 
-Клиентонезависимый набор для ИИ-агентов: сам определяет среду и стек проекта, распределяет работу между оркестратором и младшей моделью, экономит контекст и подбирает недостающие скиллы из закреплённых ревизий.
+Универсальный клиентонезависимый набор скиллов и Node.js-скриптов (Node.js 22.20+, без сторонних npm-зависимостей) для любых ИИ-агентов разработки.
+
+Набор решает четыре задачи без потери качества кода:
+
+- **Независимость от клиента и модели.** Работает в Codex, Claude Code, Gemini CLI, Antigravity, Cursor, GitHub Copilot, OpenCode и любом другом клиенте через единый реестр [clients.json](skills/setup-agent-skills/assets/clients.json).
+- **Оркестратор и младшие модели.** Сильная модель (`orchestrator`) проектирует и принимает работу, а поиск и механические правки уходят более дешёвым моделям (`scout`, `executor`) по уровням из `.agent/models.json`.
+- **Экономия токенов без урезания качества.** Поиск до чтения, точечные диапазоны строк, запрет на повторное чтение неизменённых файлов, компактные пакеты контекста и тихие команды проверки.
+- **Умный подбор и безопасный поиск скиллов.** Нужные профили подключаются по стеку и запросу через `skills.lock`, а недостающие ищутся у доверенных авторов и закрепляются по полному 40-символьному SHA.
+
+---
 
 ## Быстрый старт
 
-Из корня проекта попросите агента: «Подключи Agent Skills по инструкции из https://github.com/Inforberi/agent-skills». Для установки через терминал нужны Git и Node.js 22.20 или новее.
+### Вариант 1: через запрос к агенту
 
-Поддерживаемые клиенты (`<client>`): `codex`, `claude-code`, `gemini-cli`, `antigravity`, `cursor`, `github-copilot`, `opencode`. Реестр и пути описаны в [clients.json](skills/setup-agent-skills/assets/clients.json).
+Откройте ваш проект в любом клиенте и попросите:
+
+> Подключи Agent Skills по инструкции из https://github.com/Inforberi/agent-skills
+
+### Вариант 2: через терминал
+
+Нужны `git` и Node.js `22.20+`. Подставьте `<client>` из таблицы ниже:
 
 ```sh
 REVISION=$(git ls-remote --exit-code https://github.com/Inforberi/agent-skills.git refs/heads/main | cut -f1)
 npx --yes skills@1.7.4 add "https://github.com/Inforberi/agent-skills.git#${REVISION:?Нужен SHA ревизии}" --agent <client> --skill setup-agent-skills --yes
 ```
 
-Затем запустите в клиенте запрос `Используй setup-agent-skills и настрой этот проект`. После настройки откройте новый сеанс, чтобы клиент перечитал правила.
+Затем в клиенте напишите: `Используй setup-agent-skills и настрой этот проект`. После настройки откройте новый сеанс, чтобы клиент перечитал правила.
 
-## Как работают роли и экономия контекста
+### Поддерживаемые клиенты
 
-- **Клиент и уровни моделей:** [detect-client](skills/setup-agent-skills/scripts/detect-client.mjs) определяет среду и сохраняет `.agent/client.json` и `.agent/models.json` (`orchestrator`, `executor`, `scout`, `reviewer`).
-- **Оркестратор и исполнитель:** локальную правку (до ~30 строк) и архитектурные решения делает сильная модель; поиск без кода передаётся [scout](skills/scout/SKILL.md), а механические правки — [execute-task](skills/execute-task/SKILL.md) с пакетом от [context-pack](skills/setup-agent-skills/scripts/context-pack.mjs).
-- **Тихие проверки и кеш:** [quiet-run](skills/setup-agent-skills/scripts/quiet-run.mjs) печатает одну строку при успехе и хвост ошибки при сбое; [detect-stack](skills/setup-agent-skills/scripts/detect-stack.mjs) кеширует сводку по отпечатку манифестов.
+| Клиент (`--agent` / `--client`) | Файл инструкций | Каталог скиллов | Хуки |
+| --- | --- | --- | --- |
+| `codex` | `AGENTS.md` | `.agents/skills` | `.codex/hooks.json` (`SessionStart`, `PreToolUse`, `PostToolUse`) |
+| `claude-code` | `CLAUDE.md` (`@AGENTS.md`) + `AGENTS.md` | `.claude/skills` | `.claude/settings.json` (`SessionStart`, `PreToolUse`, `PostToolUse`) |
+| `gemini-cli` | `GEMINI.md` (`@AGENTS.md`) + `AGENTS.md` | `.gemini/skills` | `.gemini/settings.json` (`SessionStart`, `BeforeTool`, `AfterTool`) |
+| `antigravity` | `AGENTS.md` | `.agents/skills` | нет (ручной вызов скриптов) |
+| `cursor` | `.cursor/rules/agent-skills.mdc` + `AGENTS.md` | `.cursor/skills` | `.cursor/hooks.json` (`beforeReadFile`, `afterFileEdit`) |
+| `github-copilot` | `.github/copilot-instructions.md` + `AGENTS.md` | `.github/skills` | нет |
+| `opencode` | `AGENTS.md` | `.agents/skills` | нет |
+| `generic` | `AGENTS.md` | `.agents/skills` | нет |
 
-## Как выбираются скиллы
+---
 
-1. Для известной локальной правки агент начинает с кода и целевой проверки. Когда область неизвестна, `detect-stack` показывает технологии, команды, риски и `context.changedKeys` / `dependencyChanges`.
-2. `skill-lock.mjs route --query "<запрос>" --detail` подбирает до двух профилей стека и одного профиля задачи из `skills.lock`, используя триггеры запроса и ключи стека.
-3. Недостающий скилл ищется командой `skill-lock.mjs find "<запрос>"` с приоритетом доверенных авторов ([trusted-sources.json](skills/setup-agent-skills/assets/trusted-sources.json)). Добавление в `skills.lock` выполняется через `approve` после подтверждения (или `--auto`, если пользователь включил `.agent/discovery-policy.json`). `doctor` и `update` проверяют и обновляют копии по полному SHA. [Каталог](docs/catalog.md) · [Поиск](skills/setup-agent-skills/references/discovery.md) · [Установка](skills/setup-agent-skills/references/installation.md)
+## Инструкция для ИИ-агента (если пользователь дал ссылку на этот репозиторий)
 
-## Архитектура и интерфейсы
+Если пользователь попросил подключить набор к проекту, выполни эти шаги по порядку:
 
-Для сложной типовой задачи агент оценивает зрелые готовые решения; простую локальную логику реализует средствами проекта. [Выбор реализации](skills/deliver-feature/references/architecture.md)
+1. **Определи клиент и модели.** Запусти `detect-client.mjs --write` из корня проекта. Перечисли пользователю и запиши в `.agent/models.json` (`--models orchestrator=...,executor=...,scout=...,reviewer=...`) только реально доступные в текущем клиенте модели; не выдумывай имена моделей.
+2. **Определи стек и проверки.** Запусти `detect-stack.mjs --write` — скрипт сохранит `.agent/stack.json` с языками, фреймворками, командами проверки и рисками.
+3. **Инициализируй и подбери скиллы.** Выполни `skill-lock.mjs init` и `skill-lock.mjs route --query "<запрос>" --detail <ключи из stack.json>`. Для незакрытых ключей предложи кандидатов через `skill-lock.mjs find "<запрос>"` и добавь одобренные через `approve`.
+4. **Установи скиллы и правила.** Установи профили из закреплённого 40-символьного SHA (`skill-lock.mjs install --agent <client> --revision "$REVISION" ...`), проверь через `doctor` и запиши управляемый блок правил командой `install-project-rules.mjs --client <client>`.
+5. **Соблюдай границы разрешений.** Не включай хуки и автоодобрение скиллов без явного согласия пользователя. В итоге назови выбранный клиент, установленные скиллы, SHA ревизии и обновлённый файл инструкций.
 
-Для нового UI или редизайна агент переиспользует компоненты и дизайн-контракт, а при работе с макетом сверяет рендер и подключает Unslop. [Исследование](skills/design-from-brief/references/design-research.md) · [Сверка рендера](skills/product-ui/references/visual-verification.md) · [Unslop](skills/setup-agent-skills/references/mockup-review.md)
+---
 
-## Отладка, хуки и проверка
+## Что есть в репозитории («что и для чего»)
 
-Для бага с неизвестной причиной есть [справка по отладке](skills/deliver-feature/references/debug.md). Опциональные хуки (`SessionStart`, `before-read` с журналом повторного чтения `.agent/read-ledger.json`, `after-edit`) описаны в [hooks.md](skills/setup-agent-skills/references/hooks.md).
+### Скиллы
 
-Для разработки набора установите [tiktoken 0.12.0](https://github.com/openai/tiktoken/releases/tag/0.12.0) в Python-окружение и выполните `make check`. Анализ реальных сессий доступен в [analyze-session.mjs](scripts/analyze-session.mjs), многоклиентские проверки — в [evals/run.mjs](evals/run.mjs). [Критерии приёмки](examples/acceptance.md) · [Методика измерений](evals/README.md)
+| Категория | Скилл | Для чего нужен |
+| --- | --- | --- |
+| Настройка и процесс | [`setup-agent-skills`](skills/setup-agent-skills/SKILL.md) | Подключает набор к проекту, определяет клиент/стек, ставит и обновляет скиллы. |
+| Настройка и процесс | [`deliver-feature`](skills/deliver-feature/SKILL.md) | Ведёт сложные задачи, отладку неизвестных сбоев, делегирование и приёмку по diff. |
+| Настройка и процесс | [`ponytail`](skills/ponytail/SKILL.md) | Режим минимально достаточного изменения без лишних абстракций (MIT). |
+| Роли младших моделей | [`execute-task`](skills/execute-task/SKILL.md) | Строгий протокол для `executor`: читать только указанные диапазоны и отвечать в ≤ 10 строк. |
+| Роли младших моделей | [`scout`](skills/scout/SKILL.md) | Протокол поиска только на чтение: возвращает `path:start-end` без содержимого файлов. |
+| Бэкенд и базы данных | [`go-backend`](skills/go-backend/SKILL.md) | API, сервисы и конкурентный код на Go. |
+| Бэкенд и базы данных | [`postgresql`](skills/postgresql/SKILL.md) | SQL-запросы, транзакции, изоляция, блокировки, RLS и миграции PostgreSQL. |
+| Веб-фреймворки | [`nextjs`](skills/nextjs/SKILL.md) | Маршруты, серверные границы, рендеринг и кеширование в Next.js. |
+| Веб-фреймворки | [`sveltekit`](skills/sveltekit/SKILL.md) | Маршруты, загрузка данных и формы в SvelteKit. |
+| UI и дизайн | [`product-ui`](skills/product-ui/SKILL.md) | Веб-экраны, состояния, UX-тексты и автопроверка нарушений (`check-ui.mjs`). |
+| UI и дизайн | [`design-system`](skills/design-system/SKILL.md) | Темизация, дизайн-токены, типографика, отступы и базовые компоненты. |
+| UI и дизайн | [`design-from-brief`](skills/design-from-brief/SKILL.md) | Проектирование экрана или потока по задаче без готового макета. |
+| UI и дизайн | [`build-from-design`](skills/build-from-design/SKILL.md) | Точная реализация интерфейса по макету, скриншоту или спецификации. |
+| UI и дизайн | [`openpencil-workflow`](skills/openpencil-workflow/SKILL.md) | Замеры и правка кадров через локальный OpenPencil MCP. |
+| Внешний профиль в lock | `unslop` (в [skills.lock](skills.lock)) | Автоматическое ревью макетов и визуальных правок (CC BY 4.0). |
+
+### Скрипты
+
+| Скрипт | Зачем нужен | Типовая команда |
+| --- | --- | --- |
+| [`detect-client.mjs`](skills/setup-agent-skills/scripts/detect-client.mjs) | Определяет клиент и записывает `.agent/client.json` и `.agent/models.json`. | `node .../detect-client.mjs --write` |
+| [`detect-stack.mjs`](skills/setup-agent-skills/scripts/detect-stack.mjs) | Определяет стек, команды проверок, риски по diff и кеширует сводку. | `node .../detect-stack.mjs --write` |
+| [`install-project-rules.mjs`](skills/setup-agent-skills/scripts/install-project-rules.mjs) | Безопасно записывает управляемый блок правил и импорты для выбранных клиентов. | `node .../install-project-rules.mjs --client <id>` |
+| [`skill-lock.mjs`](skills/setup-agent-skills/scripts/skill-lock.mjs) | Управляет `skills.lock`: `init`, `route`, `find`, `approve`, `install`, `doctor`, `update`. | `node .../skill-lock.mjs route --query "..." --detail` |
+| [`context-pack.mjs`](skills/setup-agent-skills/scripts/context-pack.mjs) | Вырезает нужные строки/`#Symbol`/сигнатуры, ищет тесты и собирает карточку поручения. | `node .../context-pack.mjs --card --goal "..." file#Sym` |
+| [`quiet-run.mjs`](skills/setup-agent-skills/scripts/quiet-run.mjs) | Запускает проверку тихо: одна строка `ok` при успехе или хвост лога при сбое. | `node .../quiet-run.mjs -- npm test` |
+| [`project-hook.mjs`](skills/setup-agent-skills/scripts/project-hook.mjs) | Единый обработчик хуков `session`, `before-read` и `after-edit`/`after-file-edit`. | Вызывается из конфига хуков клиента |
+| [`check-ui.mjs`](skills/product-ui/scripts/check-ui.mjs) | Проверяет стили и разметку на соответствие дизайн-контракту (`design.md`). | `node .../check-ui.mjs` |
+| [`analyze-session.mjs`](scripts/analyze-session.mjs) | Разбирает JSONL-логи Claude, Codex и Gemini/Antigravity, ищет лишние чтения и проверки. | `node scripts/analyze-session.mjs session.jsonl` |
+| [`evals/run.mjs`](evals/run.mjs) | Прогоняет многоклиентские сценарии проверки (`--dry-run` или живой CLI). | `node evals/run.mjs --client generic --scenario all --dry-run` |
+
+### Какие файлы появляются в вашем проекте
+
+| Путь | Назначение |
+| --- | --- |
+| `AGENTS.md` и файл клиента | Общий управляемый блок правил (`<!-- Inforberi/agent-skills:start --> ... :end -->`), не затирающий ваши правила. |
+| `skills.lock` / `skills-lock.json` | Утверждённые источники с полными SHA, лимитами токенов и квитанция установленных копий. |
+| `.agent/client.json` | Определённый клиент и его возможности (`subagents`, `hooks`, `skillsDir`). |
+| `.agent/models.json` | Соответствие уровней (`orchestrator`, `executor`, `scout`, `reviewer`) доступным моделям. |
+| `.agent/stack.json` | Кэшируемая сводка стека, команд проверки, зависимостей и рисков проекта. |
+| `.agent/cache/` | Локальный кеш отпечатков манифестов (`stack-cache.json`) и сигнатур файлов (`context-pack.json`). |
+| `.agent/read-ledger.json` | Журнал чтений в сеансе для хука `before-read` (сбрасывается на `SessionStart`). |
+| `.agent/discovery-policy.json` | Опциональная локальная политика автоодобрения чистых доверенных скиллов (`autoApproveTrusted`). |
+
+---
+
+## Как работает экономия токенов и оркестрация
+
+1. **Прогрессивная загрузка и лимит на скиллы.** В начале сеанса в контексте присутствуют только короткие заголовки (`name` + `description`). При задаче `skill-lock.mjs route --query --detail` загружает не более двух профилей стека и одного профиля задачи.
+2. **Жёсткие правила чтения и вывода.** Сначала поиск через `rg -n`, затем чтение только нужных строк; неизменённые файлы повторно не читаются (после правки проверяется `git diff`), проверки запускаются через `quiet-run.mjs`, а успешные проверки без правок не повторяются.
+3. **Разделение по сложности задачи:**
+   - **Локальная правка (≤ ~30 строк) или архитектура:** делает сам `orchestrator` без запуска субагентов.
+   - **Неизвестное место в коде:** запускается `scout` со скиллом `scout` — возвращает до 15 строк `path:start-end` без дампа кода.
+   - **Механические или независимые правки:** `context-pack.mjs --card` собирает карточку (`GOAL / CWD / FILES / CONTRACTS / DO NOT / CHECK / REPORT`) с точными диапазонами, её выполняет `executor` со скиллом `execute-task` и отчитывается ≤ 10 строками.
+   - **Приёмка:** `orchestrator` проверяет `git diff` по изменённым файлам и запускает `CHECK`; после двух сбоев исполнителя задачу забирает сам.
+
+Подробные правила: [handoff.md](skills/deliver-feature/references/handoff.md) · [client-delegation.md](skills/setup-agent-skills/references/client-delegation.md).
+
+---
+
+## Поиск новых скиллов и безопасность
+
+1. Если для технологии или задачи нет профиля в `skills.lock`, `route --query --detail` возвращает список `suggestedFinds` с готовыми запросами.
+2. `skill-lock.mjs find "<запрос>"` фильтрует шум CLI и сортирует кандидатов с приоритетом доверенных авторов из [trusted-sources.json](skills/setup-agent-skills/assets/trusted-sources.json).
+3. По умолчанию новый скилл добавляется в `skills.lock` только после просмотра и ручного подтверждения (`skill-lock.mjs approve ...`). Пользователь может явно включить `.agent/discovery-policy.json` с `autoApproveTrusted: true` — тогда `approve --auto` разрешает только доверенные источники с допустимой лицензией, без скриптов/хуков и в пределах лимита токенов.
+4. Установленные копии проверяются командой `skill-lock.mjs doctor --agent <client>` по SHA и хешу файлов. Подробнее: [discovery.md](skills/setup-agent-skills/references/discovery.md) · [installation.md](skills/setup-agent-skills/references/installation.md) · [revision.md](skills/setup-agent-skills/references/revision.md) · [каталог](docs/catalog.md).
+
+---
+
+## Опциональные хуки
+
+Хуки исполняют команды проекта и подключаются только по явному разрешению:
+
+- `SessionStart` сбрасывает `.agent/read-ledger.json` и обновляет `.agent/stack.json`.
+- `before-read` (`PreToolUse` / `BeforeTool`) предупреждает при повторном чтении неизменённого файла и напоминает читать диапазонами файлы > 300 строк (не блокируя чтение).
+- `after-edit` / `after-file-edit` (`PostToolUse` / `AfterTool`) тихо прогоняет быстрый форматтер/линт и выводит хвост только при ошибке.
+
+Примеры конфигов: [claude.json](skills/setup-agent-skills/assets/hooks/claude.json) · [codex.json](skills/setup-agent-skills/assets/hooks/codex.json) · [gemini.json](skills/setup-agent-skills/assets/hooks/gemini.json) · [инструкция по хукам](skills/setup-agent-skills/references/hooks.md).
+
+---
+
+## Проверка набора, телеметрия и evals
+
+Для разработки самого репозитория установите [tiktoken 0.12.0](https://github.com/openai/tiktoken/releases/tag/0.12.0) в Python-окружение и выполните:
+
+```sh
+make check
+python3 scripts/check-budget.py --report
+node evals/run.mjs --client generic --scenario all --dry-run
+node scripts/analyze-session.mjs /path/to/session.jsonl
+```
+
+`make check` проверяет `skills.lock`, ссылки и клиентонезависимость (`check-repo.py`), бюджеты `o200k_base` включая суммарный мета-бюджет всегда загружаемых описаний (`check-budget.py`), а также все модульные и интеграционные тесты (`scripts/*.test.mjs`). Подробнее: [методика evals](evals/README.md) · [критерии приёмки](examples/acceptance.md).
+
+---
 
 ## Лицензии сторонних материалов
 
