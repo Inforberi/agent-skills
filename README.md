@@ -77,7 +77,7 @@ npx --yes skills@1.7.4 add "https://github.com/Inforberi/agent-skills.git#${REVI
 | UI и дизайн | [`design-from-brief`](skills/design-from-brief/SKILL.md) | Проектирование экрана или потока по задаче без готового макета. |
 | UI и дизайн | [`build-from-design`](skills/build-from-design/SKILL.md) | Точная реализация интерфейса по макету, скриншоту или спецификации. |
 | UI и дизайн | [`openpencil-workflow`](skills/openpencil-workflow/SKILL.md) | Замеры и правка кадров через локальный OpenPencil MCP. |
-| Внешний профиль в lock | `unslop` (в [skills.lock](skills.lock)) | Автоматическое ревью макетов и визуальных правок (CC BY 4.0). |
+| Внешний профиль в lock | `unslop` (в [skills.lock](skills.lock)) | Полное ревью макета, редизайн или перенос макета в код (CC BY 4.0). |
 
 ### Скрипты
 
@@ -104,19 +104,20 @@ npx --yes skills@1.7.4 add "https://github.com/Inforberi/agent-skills.git#${REVI
 | `.agent/models.json` | Соответствие уровней (`orchestrator`, `executor`, `scout`, `reviewer`) доступным моделям. |
 | `.agent/stack.json` | Кэшируемая сводка стека, команд проверки, зависимостей и рисков проекта. |
 | `.agent/cache/` | Локальный кеш отпечатков манифестов (`stack-cache.json`) и сигнатур файлов (`context-pack.json`). |
-| `.agent/read-ledger.json` | Журнал чтений в сеансе для хука `before-read` (сбрасывается на `SessionStart`). |
+| `.agent/read-ledger.json` | Журнал чтений в сеансе для хука `before-read` (сбрасывается на `SessionStart` и `PreCompact`). |
+| `.agent/task-state.md` | Опциональный компактный снимок длинной задачи для восстановления после сжатия контекста. |
 | `.agent/discovery-policy.json` | Опциональная локальная политика автоодобрения чистых доверенных скиллов (`autoApproveTrusted`). |
 
 ---
 
 ## Как работает экономия токенов и оркестрация
 
-1. **Прогрессивная загрузка и лимит на скиллы.** В начале сеанса в контексте присутствуют только короткие заголовки (`name` + `description`). При задаче `skill-lock.mjs route --query --detail` загружает не более двух профилей стека и одного профиля задачи.
-2. **Жёсткие правила чтения и вывода.** Сначала поиск через `rg -n`, затем чтение только нужных строк; неизменённые файлы повторно не читаются (после правки проверяется `git diff`), проверки запускаются через `quiet-run.mjs`, а успешные проверки без правок не повторяются.
+1. **Прогрессивная загрузка и лимит на скиллы.** В начале сеанса в контексте присутствуют только короткие заголовки (`name` + `description`). При задаче `skill-lock.mjs route --query --detail --changed-key ...` ранжирует профили по релевантности (приоритет у изменённой области и запроса) и загружает до двух профилей стека и одного профиля задачи; отложенные возвращаются в `deferredSkills`.
+2. **Жёсткие правила чтения и вывода.** Сначала поиск через `rg -n`, затем чтение только нужных строк; неизменённые файлы повторно не читаются (исключение — восстановление после сжатия контекста; после правки проверяется `git diff`), проверки запускаются через `quiet-run.mjs`, а успешные проверки без правок не повторяются.
 3. **Разделение по сложности задачи:**
    - **Локальная правка (≤ ~30 строк) или архитектура:** делает сам `orchestrator` без запуска субагентов.
    - **Неизвестное место в коде:** запускается `scout` со скиллом `scout` — возвращает до 15 строк `path:start-end` без дампа кода.
-   - **Механические или независимые правки:** `context-pack.mjs --card` собирает карточку (`GOAL / CWD / FILES / CONTRACTS / DO NOT / CHECK / REPORT`) с точными диапазонами, её выполняет `executor` со скиллом `execute-task` и отчитывается ≤ 10 строками.
+   - **Механические или независимые правки:** `context-pack.mjs --card` собирает карточку (`GOAL / CWD / FILES / CONTRACTS / DO NOT / CHECK / REPORT`) с точными диапазонами без дублирования кода (`--embed` — только если у исполнителя нет доступа к чтению), её выполняет `executor` со скиллом `execute-task` и отчитывается ≤ 10 строками.
    - **Приёмка:** `orchestrator` проверяет `git diff` по изменённым файлам и запускает `CHECK`; после двух сбоев исполнителя задачу забирает сам.
 
 Подробные правила: [handoff.md](skills/deliver-feature/references/handoff.md) · [client-delegation.md](skills/setup-agent-skills/references/client-delegation.md).
@@ -137,7 +138,8 @@ npx --yes skills@1.7.4 add "https://github.com/Inforberi/agent-skills.git#${REVI
 Хуки исполняют команды проекта и подключаются только по явному разрешению:
 
 - `SessionStart` сбрасывает `.agent/read-ledger.json` и обновляет `.agent/stack.json`.
-- `before-read` (`PreToolUse` / `BeforeTool`) предупреждает при повторном чтении неизменённого файла и напоминает читать диапазонами файлы > 300 строк (не блокируя чтение).
+- `before-read` (`PreToolUse` / `BeforeTool`) предупреждает при повторном чтении неизменённого файла (кроме случаев восстановления после сжатия контекста) и напоминает читать диапазонами файлы > 300 строк (не блокируя чтение).
+- `pre-compact` (`PreCompact`) сбрасывает `.agent/read-ledger.json` перед сжатием контекста и напоминает перечитать `.agent/task-state.md`, если он ведётся.
 - `after-edit` / `after-file-edit` (`PostToolUse` / `AfterTool`) тихо прогоняет быстрый форматтер/линт и выводит хвост только при ошибке.
 
 Примеры конфигов: [claude.json](skills/setup-agent-skills/assets/hooks/claude.json) · [codex.json](skills/setup-agent-skills/assets/hooks/codex.json) · [gemini.json](skills/setup-agent-skills/assets/hooks/gemini.json) · [инструкция по хукам](skills/setup-agent-skills/references/hooks.md).

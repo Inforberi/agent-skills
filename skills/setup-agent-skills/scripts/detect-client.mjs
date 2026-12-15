@@ -199,7 +199,11 @@ function main() {
     }
   }
 
-  const output = { ...clientInfo, models: modelsInfo.tiers };
+  const modelsWarning = selected.subagents?.modelSelection && (tiers.executor === 'inherit' || tiers.scout === 'inherit')
+    ? 'executor/scout use inherit; configure cheaper confirmed models via --models for savings'
+    : null;
+
+  const output = { ...clientInfo, models: modelsInfo.tiers, modelsWarning };
   if (values.json) {
     console.log(JSON.stringify(output, null, 2));
   } else {
@@ -212,7 +216,8 @@ function main() {
       `Клиент: ${selected.id} (${confidence}, ${reason})\n` +
       `Инструкции: ${selected.instructionsFile} | Скиллы: ${selected.skillsDir}\n` +
       `Возможности: ${caps}\n` +
-      `Модели: orchestrator=${tiers.orchestrator}, executor=${tiers.executor}, scout=${tiers.scout}`
+      `Модели: orchestrator=${tiers.orchestrator}, executor=${tiers.executor}, scout=${tiers.scout}` +
+      (modelsWarning ? `\nПредупреждение: ${modelsWarning}` : '')
     );
   }
 }

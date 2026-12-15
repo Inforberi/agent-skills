@@ -16,6 +16,13 @@
         ]
       }
     ],
+    "PreCompact": [
+      {
+        "hooks": [
+          {"type":"command","command":"node \"/absolute/path/to/setup-agent-skills/scripts/project-hook.mjs\" pre-compact","timeout":10}
+        ]
+      }
+    ],
     "PostToolUse": [
       {
         "matcher": "^apply_patch$",

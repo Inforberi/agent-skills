@@ -1,8 +1,8 @@
 # Маршрутизация по проекту
 
-Начни с запроса и ближайшего кода. Если область неизвестна, запусти [сводку модуля](../../setup-agent-skills/scripts/detect-stack.mjs). Передай только ключи затронутых компонентов и рисков (`context.changedKeys` подсказывает изменения).
+Начни с запроса и ближайшего кода. Если область неизвестна, запусти [сводку модуля](../../setup-agent-skills/scripts/detect-stack.mjs). Передай ключи стека и отдельно `--changed-key` для `context.changedKeys`, чтобы приоритизировать затронутую область.
 
-Вызови `skill-lock.mjs route --query "<запрос>" --detail КЛЮЧИ`, передай `--loaded ИМЯ` для уже подключённых. Загружай до двух профилей стека и одного профиля задачи, если не запрошено больше.
+Вызови `skill-lock.mjs route --query "<запрос>" --detail --changed-key КЛЮЧ ... КЛЮЧИ`, передай `--loaded ИМЯ` для уже подключённых. Загружай до двух профилей стека и одного профиля задачи (отложенные возвращаются в `deferredSkills` и не попадают в `suggestedFinds`).
 
 | Признак задачи | Профиль |
 | --- | --- |
@@ -11,10 +11,10 @@
 | Реализация по макету или скриншоту | `build-from-design` |
 | Замеры или правка кадра в OpenPencil | `openpencil-workflow` |
 | Новый экран без согласованного направления | `design-from-brief` |
-| Поведение или UX-тексты | `product-ui` |
+| Поведение, мелкие правки или UX-тексты | `product-ui` |
 | Общая тема, токены или компоненты | `design-system` |
 | Жесты, анимация или мобильный браузер | `apple-design` или `mobile-native` |
 
-Для переноса макета передай `task:build-from-design`, для ревью макета — `task:mockup` (оба подключают [Unslop](../../setup-agent-skills/references/mockup-review.md)).
+`task:build-from-design` (перенос макета) и `task:mockup` (полный редизайн или визуальное ревью) подключают [Unslop](../../setup-agent-skills/references/mockup-review.md). Для мелких визуальных правок достаточно `product-ui`.
 
 Если подходящего скилла нет, открой `suggestedFinds` и выполни [поиск и одобрение](../../setup-agent-skills/references/discovery.md). До установки используй [проверки риска](../../setup-agent-skills/references/change-risks.md) и документацию версии проекта.

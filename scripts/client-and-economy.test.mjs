@@ -66,6 +66,10 @@ test('detect-client identifies explicit, env, marker, and generic clients and wr
   assert.equal(JSON.parse(cursor.stdout).client, 'cursor');
   assert.equal(JSON.parse(cursor.stdout).confidence, 'medium');
 
+  const defaultClaude = repo.run('detect-client', ['--client', 'claude-code', '--json'], { env: cleanEnv() });
+  assert.equal(defaultClaude.status, 0, defaultClaude.stderr);
+  assert.match(JSON.parse(defaultClaude.stdout).modelsWarning, /inherit/);
+
   const written = repo.run('detect-client', [
     '--client', 'claude-code',
     '--models', 'orchestrator=opus,executor=haiku,scout=haiku',
@@ -73,6 +77,7 @@ test('detect-client identifies explicit, env, marker, and generic clients and wr
     '--json',
   ], { env: cleanEnv() });
   assert.equal(written.status, 0, written.stderr);
+  assert.equal(JSON.parse(written.stdout).modelsWarning, null);
   const clientJson = JSON.parse(readFileSync(join(repo.dir, '.agent', 'client.json'), 'utf8'));
   const modelsJson = JSON.parse(readFileSync(join(repo.dir, '.agent', 'models.json'), 'utf8'));
   assert.equal(clientJson.client, 'claude-code');
@@ -164,6 +169,12 @@ test('context-pack extracts ranges, symbols, signatures, related tests, and uses
   assert.match(card.stdout, /^GOAL: Fix add/m);
   assert.match(card.stdout, /^FILES: src\/calc\.mjs:5-7/m);
   assert.match(card.stdout, /^CHECK: node --test/m);
+  assert.ok(!card.stdout.includes('--- CONTEXT'));
+
+  const embedded = repo.run('context-pack', ['--card', '--embed', '--goal', 'Fix add', 'src/calc.mjs:5-7']);
+  assert.equal(embedded.status, 0, embedded.stderr);
+  assert.match(embedded.stdout, /--- CONTEXT/);
+  assert.match(embedded.stdout, /return a \+ b/);
 
   const traversal = repo.run('context-pack', ['../outside.txt']);
   assert.equal(traversal.status, 1);
@@ -202,6 +213,17 @@ test('project-hook before-read warns on duplicate unchanged reads and resets on 
   });
   assert.equal(session.status, 0, session.stderr);
   assert.equal(existsSync(join(repo.dir, '.agent', 'read-ledger.json')), false);
+
+  // PreCompact clears read-ledger and reminds about .agent/task-state.md when present
+  repo.run('project-hook', ['before-read'], { input: readEvent({ start_line: 1, end_line: 10 }) });
+  assert.equal(existsSync(join(repo.dir, '.agent', 'read-ledger.json')), true);
+  repo.put('.agent/task-state.md', '# Task State\n- Goal: test\n');
+  const compact = repo.run('project-hook', ['pre-compact'], {
+    input: JSON.stringify({ cwd: repo.dir, hook_event_name: 'PreCompact' }),
+  });
+  assert.equal(compact.status, 0, compact.stderr);
+  assert.equal(existsSync(join(repo.dir, '.agent', 'read-ledger.json')), false);
+  assert.match(JSON.parse(compact.stdout).hookSpecificOutput.additionalContext, /\.agent\/task-state\.md/);
 });
 
 test('detect-stack detects django/terraform, caches per scope without untracked churn, and invalidates on dirty source edits', t => {
@@ -310,4 +332,34 @@ test('skill-lock supports query routing, trusted find ranking, multi-client doct
   const doc = repo.run('skill-lock', ['doctor', '--agent', 'gemini-cli', 'terraform-hcl']);
   assert.equal(doc.status, 0, doc.stderr);
   assert.equal(JSON.parse(doc.stdout)[0].status, 'ok');
+});
+
+test('skill-lock prioritizes changed-key relevance, separates deferredSkills, respects word boundaries, and keeps unslop adaptive', t => {
+  const repo = tempRepo(t);
+  assert.equal(repo.run('skill-lock', ['init']).status, 0);
+
+  // --changed-key framework:nextjs should beat positional lang:go and db:postgresql
+  const prioritized = JSON.parse(repo.run('skill-lock', [
+    'route', '--detail', '--changed-key', 'framework:nextjs', 'lang:go', 'db:postgresql', 'framework:nextjs',
+  ]).stdout);
+  assert.ok(prioritized.skills.includes('nextjs'));
+  assert.equal(prioritized.skills[0], 'nextjs');
+  assert.equal(prioritized.deferredSkills.length, 1);
+  assert.ok(['go-backend', 'postgresql'].includes(prioritized.deferredSkills[0]));
+  assert.equal(prioritized.deferredKeys.length, 1);
+  assert.deepEqual(prioritized.uncoveredKeys, []);
+  assert.deepEqual(prioritized.suggestedFinds, []);
+
+  // Word-boundary check: "address" must not trigger "adr" -> task:docs
+  const addressRoute = JSON.parse(repo.run('skill-lock', ['route', '--detail', '--query', 'Update address field in form']).stdout);
+  assert.ok(!addressRoute.inferredKeys.includes('task:docs'));
+  const adrRoute = JSON.parse(repo.run('skill-lock', ['route', '--detail', '--query', 'Write ADR for queue retry']).stdout);
+  assert.ok(adrRoute.inferredKeys.includes('task:docs'));
+
+  // Adaptive unslop: minor tweak stays off task:mockup, full mockup review enables it
+  const minorTweak = JSON.parse(repo.run('skill-lock', ['route', '--detail', '--query', 'визуальная правка отступа кнопки']).stdout);
+  assert.ok(!minorTweak.inferredKeys.includes('task:mockup'));
+  const mockupReview = JSON.parse(repo.run('skill-lock', ['route', '--detail', '--query', 'проведи ревью макета']).stdout);
+  assert.ok(mockupReview.inferredKeys.includes('task:mockup'));
+  assert.ok(mockupReview.skills.includes('unslop'));
 });

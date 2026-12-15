@@ -7,7 +7,7 @@
     },
     {
       "key": "task:mockup",
-      "terms": ["визуальная правка", "ревью макета", "visual review", "design critique", "unslop"]
+      "terms": ["ревью макета", "редизайн макета", "visual review", "design critique", "unslop"]
     },
     {
       "key": "task:design-from-brief",

@@ -177,6 +177,7 @@ function main() {
       'max-lines': { type: 'string', default: '120' },
       json: { type: 'boolean' },
       card: { type: 'boolean' },
+      embed: { type: 'boolean' },
       goal: { type: 'string' },
       check: { type: 'string' },
       contracts: { type: 'string' },
@@ -304,14 +305,15 @@ function main() {
       `DO NOT: ${values.forbid ?? 'не читать лишние файлы, не менять код вне FILES'}`,
       `CHECK: ${checkCommand ?? '<целевая команда проверки>'}`,
       'REPORT: STATUS / CHANGED / EVIDENCE / BLOCKER (<= 10 строк)',
-      '',
-      '--- CONTEXT ---',
     ];
-    for (const item of items) {
-      linesOut.push(`### ${item.file}${item.start ? `:${item.start}-${item.end}` : ` (${item.lineCount} lines, signatures)`}`);
-      linesOut.push(item.snippet);
-    }
     if (relatedTests.length) linesOut.push(`RELATED TESTS: ${relatedTests.join(', ')}`);
+    if (values.embed) {
+      linesOut.push('', '--- CONTEXT (встроено; не перечитывай эти диапазоны с диска) ---');
+      for (const item of items) {
+        linesOut.push(`### ${item.file}${item.start ? `:${item.start}-${item.end}` : ` (${item.lineCount} lines, signatures)`}`);
+        linesOut.push(item.snippet);
+      }
+    }
     console.log(linesOut.join('\n'));
     return;
   }

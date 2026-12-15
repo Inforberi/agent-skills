@@ -5,7 +5,10 @@ import { isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const [action, ...args] = process.argv.slice(2);
-const expectedPhase = action === 'session' ? 'session' : action === 'before-read' ? 'before' : 'after';
+const expectedPhase = action === 'session' ? 'session'
+  : action === 'before-read' ? 'before'
+  : action === 'pre-compact' ? 'compact'
+  : 'after';
 const commandOptions = { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 20_000, maxBuffer: 1024 * 1024 };
 
 const readTools = new Set(['Read', 'read_file']);
@@ -24,6 +27,7 @@ function projectDir(cwd) {
 function phaseOf(eventName) {
   if (eventName === 'SessionStart') return 'session';
   if (eventName === 'PreToolUse' || eventName === 'BeforeTool') return 'before';
+  if (eventName === 'PreCompact' || eventName === 'BeforeCompact') return 'compact';
   if (eventName === 'PostToolUse' || eventName === 'AfterTool') return 'after';
   return null;
 }
@@ -99,15 +103,15 @@ function handleBeforeRead(root, cwd, input) {
   writeJsonAtomic(join(root, '.agent'), 'read-ledger.json', ledger);
 
   if (isDuplicate) {
-    context(input.hook_event_name, `Файл ${normalizedRel} не менялся с прошлого чтения в этом сеансе — не перечитывай без причины, используй уже полученные строки или git diff.`);
+    context(input.hook_event_name, `Файл ${normalizedRel} не менялся с прошлого чтения в этом сеансе — не перечитывай без причины, используй уже полученные строки или git diff (после сжатия контекста повторное чтение нужного диапазона допустимо).`);
   } else if (!range && lineCount > 300) {
     context(input.hook_event_name, `Файл ${normalizedRel} содержит ${lineCount} строк — для точечной работы ищи через rg -n и читай диапазон строк.`);
   }
 }
 
 function main() {
-  if (!['session', 'before-read', 'after-edit', 'after-file-edit'].includes(action)) {
-    throw new Error('Expected session, before-read, after-edit or after-file-edit');
+  if (!['session', 'before-read', 'pre-compact', 'after-edit', 'after-file-edit'].includes(action)) {
+    throw new Error('Expected session, before-read, pre-compact, after-edit or after-file-edit');
   }
   const input = JSON.parse(readFileSync(0, 'utf8'));
   if (phaseOf(input.hook_event_name) !== expectedPhase) return;
@@ -115,7 +119,7 @@ function main() {
   if (expectedPhase === 'after' && !editTools.has(input.tool_name)) return;
 
   const root = projectDir(input.cwd ?? process.cwd());
-  const scope = action === 'session' || action === 'before-read' ? args[0] : args[1];
+  const scope = ['session', 'before-read', 'pre-compact'].includes(action) ? args[0] : args[1];
   const cwd = realpathSync(resolve(root, scope ?? '.'));
   const scoped = relative(root, cwd);
   if (isAbsolute(scoped) || scoped === '..' || scoped.startsWith('..' + sep)) throw new Error('Hook scope must be inside the project');
@@ -126,6 +130,16 @@ function main() {
     const result = spawnSync(process.execPath, [detector, '--write', cwd], { ...commandOptions, cwd: root });
     if (result.status !== 0) throw new Error(result.error?.message ?? result.stderr.trim());
     context(input.hook_event_name, result.stdout.trimEnd().slice(0, 1600));
+    return;
+  }
+
+  if (action === 'pre-compact') {
+    try { unlinkSync(ledgerPath(root)); } catch (error) { if (error.code !== 'ENOENT') throw error; }
+    const stateFile = join(root, '.agent', 'task-state.md');
+    const message = existsSync(stateFile)
+      ? 'Журнал чтений сброшен перед сжатием контекста. После сжатия прочитай .agent/task-state.md для восстановления цели, решений и следующего шага.'
+      : 'Журнал чтений сброшен перед сжатием контекста; после сжатия допустимо повторное чтение нужных диапазонов.';
+    context(input.hook_event_name, message);
     return;
   }
 

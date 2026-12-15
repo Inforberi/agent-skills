@@ -173,28 +173,58 @@ function diagnose(approved, names, options) {
   });
 }
 
+function escapeRegex(value) {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function matchesTerm(queryText, term) {
+  const lower = term.toLowerCase();
+  if (/^[a-z0-9-]+$/i.test(lower) && lower.length <= 5) {
+    return new RegExp(`(?:^|[^a-z0-9_-])${escapeRegex(lower)}(?=$|[^a-z0-9_-])`, 'i').test(queryText);
+  }
+  return queryText.includes(lower);
+}
+
 function routeSkills(approved, args, values) {
-  if (args.some(key => !stackKey.test(key))) throw new Error('Invalid routing key');
+  const changedArgKeys = values['changed-key'] ?? [];
+  if (args.some(key => !stackKey.test(key)) || changedArgKeys.some(key => !stackKey.test(key))) {
+    throw new Error('Invalid routing key');
+  }
   const routingConfig = JSON.parse(readFileSync(triggersFile, 'utf8'));
   const queryText = (values.query ?? '').toLowerCase();
   const inferredKeys = [];
 
   if (queryText) {
     for (const rule of routingConfig.queryTriggers ?? []) {
-      if (rule.terms.some(term => queryText.includes(term.toLowerCase()))) {
+      if (rule.terms.some(term => matchesTerm(queryText, term))) {
         inferredKeys.push(rule.key);
       }
     }
   }
 
-  const keys = new Set([...args, ...inferredKeys]);
+  const positionalSet = new Set(args);
+  const changedSet = new Set(changedArgKeys);
+  const inferredSet = new Set(inferredKeys);
+  const keys = new Set([...args, ...changedArgKeys, ...inferredKeys]);
   const loaded = new Set(values.loaded);
   const allApproved = [...approved.values()];
-  const matches = allApproved.filter(skill => {
-    if (loaded.has(skill.name) || skill.explicit) return false;
-    if (skill.keys.some(key => keys.has(key))) return true;
-    return Boolean(queryText && skill.triggers?.some(t => queryText.includes(t.toLowerCase())));
-  });
+  const matches = allApproved
+    .map((skill, idx) => {
+      if (loaded.has(skill.name) || skill.explicit) return null;
+      let score = 0;
+      for (const key of skill.keys) {
+        if (changedSet.has(key)) score += 10;
+        if (inferredSet.has(key)) score += 6;
+        if (positionalSet.has(key)) score += 2;
+      }
+      if (queryText && skill.triggers?.some(t => matchesTerm(queryText, t))) {
+        score += 6;
+      }
+      return score > 0 ? { skill, score, idx } : null;
+    })
+    .filter(Boolean)
+    .sort((a, b) => b.score - a.score || a.idx - b.idx)
+    .map(entry => entry.skill);
 
   const allMatchedNames = matches.map(skill => skill.name);
   const explicitLimit = values.limit !== undefined ? Number(values.limit) : null;
@@ -226,12 +256,20 @@ function routeSkills(approved, args, values) {
     }
   }
 
-  const coveredKeys = new Set(
+  const selectedNames = new Set(selected.map(s => s.name));
+  const deferredSkills = allMatchedNames.filter(name => !selectedNames.has(name));
+  const selectedCoveredKeys = new Set(
+    allApproved
+      .filter(s => !s.explicit && (loaded.has(s.name) || selectedNames.has(s.name)))
+      .flatMap(s => s.keys)
+  );
+  const allCoveredKeys = new Set(
     allApproved
       .filter(s => !s.explicit && (loaded.has(s.name) || allMatchedNames.includes(s.name)))
       .flatMap(s => s.keys)
   );
-  const uncoveredKeys = [...keys].filter(k => !coveredKeys.has(k)).sort();
+  const deferredKeys = [...keys].filter(k => allCoveredKeys.has(k) && !selectedCoveredKeys.has(k)).sort();
+  const uncoveredKeys = [...keys].filter(k => !allCoveredKeys.has(k)).sort();
   const discoveryQueries = routingConfig.discoveryQueries ?? {};
   const suggestedFinds = uncoveredKeys.map(key => {
     const query = discoveryQueries[key] ?? key.split(':')[1] ?? key;
@@ -241,6 +279,8 @@ function routeSkills(approved, args, values) {
   console.log(JSON.stringify({
     skills: selected.map(s => s.name),
     allMatched: allMatchedNames,
+    deferredSkills,
+    deferredKeys,
     inferredKeys: [...new Set(inferredKeys)],
     uncoveredKeys,
     suggestedFinds,
@@ -407,6 +447,7 @@ function main() {
       loaded: { type: 'string', multiple: true },
       'dry-run': { type: 'boolean' },
       query: { type: 'string' },
+      'changed-key': { type: 'string', multiple: true },
       detail: { type: 'boolean' },
       limit: { type: 'string' },
       input: { type: 'string' },
