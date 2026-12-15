@@ -94,6 +94,24 @@ test('detects staged, unstaged and untracked changes in the requested scope', t 
   assert.deepEqual(stack(project, 'web').concerns, ['ui']);
 });
 
+test('scans mixed staged and unstaged batches without confusing paths and source types', t => {
+  const project = fixture(t);
+  project.git('init');
+  const files = ['app/a.js', 'app/b [literal].js', 'app/main.go', 'app/view.css', 'outside/worker.js'];
+  for (const file of files) project.put(file, 'original\n');
+  project.git('add', '.');
+  project.git('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', '-c', 'commit.gpgSign=false', 'commit', '-m', 'fixture');
+  project.put(files[0], 'export const page = () => import("next");\n');
+  project.put(files[1], 'const Scene = require("three");\n');
+  project.git('add', '--', files[0], files[1]);
+  project.put(files[2], 'func check() { go func() {}() }\n');
+  project.put(files[3], '/* permissions */\n');
+  project.put(files[4], 'const pg = require("pg");\n');
+  const result = stack(project, 'app');
+  assert.deepEqual(result.context.changedPaths, [files[0], files[1], files[2], files[3]]);
+  assert.deepEqual(result.context.changedKeys, ['concern:concurrency', 'concern:ui', 'framework:nextjs', 'graphics:threejs']);
+});
+
 test('detects language versions in folders without Git and writes no snapshot by default', t => {
   const project = fixture(t);
   project.put('worker/pyproject.toml', '[project]\nrequires-python = ">=3.12"\n');

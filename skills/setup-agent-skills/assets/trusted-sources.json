@@ -1,0 +1,41 @@
+{
+  "version": 1,
+  "trustedOwners": [
+    "Inforberi",
+    "anthropics",
+    "vercel-labs",
+    "vercel",
+    "microsoft",
+    "google",
+    "google-gemini",
+    "openai",
+    "golang",
+    "rust-lang",
+    "python",
+    "fastapi",
+    "django",
+    "sveltejs",
+    "facebook",
+    "reactjs",
+    "vuejs",
+    "hashicorp",
+    "docker",
+    "kubernetes",
+    "prisma",
+    "drizzle-team",
+    "supabase",
+    "cloudflare",
+    "stripe",
+    "open-pencil"
+  ],
+  "allowedLicenses": [
+    "MIT",
+    "Apache-2.0",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "ISC",
+    "CC-BY-4.0",
+    "LicenseRef-Repository"
+  ],
+  "maxAutoApproveTokens": 2500
+}

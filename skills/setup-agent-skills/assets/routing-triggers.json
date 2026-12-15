@@ -1,0 +1,74 @@
+{
+  "version": 1,
+  "queryTriggers": [
+    {
+      "key": "task:build-from-design",
+      "terms": ["макет", "скрину", "скриншот", "по дизайну", "figma", "screenshot", "mockup to code"]
+    },
+    {
+      "key": "task:mockup",
+      "terms": ["визуальная правка", "ревью макета", "visual review", "design critique", "unslop"]
+    },
+    {
+      "key": "task:design-from-brief",
+      "terms": ["без макета", "новый экран", "спроектируй интерфейс", "from brief", "wireframe"]
+    },
+    {
+      "key": "task:design-system",
+      "terms": ["токены", "дизайн-система", "темизация", "design tokens", "design system", "theme"]
+    },
+    {
+      "key": "tool:openpencil",
+      "terms": ["openpencil", "open-pencil", "холст"]
+    },
+    {
+      "key": "task:debug",
+      "terms": ["неизвестная причина", "плавающий баг", "flaky", "root cause", "регрессия"]
+    },
+    {
+      "key": "task:docs",
+      "terms": ["документац", "readme", "changelog", "adr", "documentation"]
+    },
+    {
+      "key": "task:research",
+      "terms": ["исследуй", "сравни варианты", "обзор решений", "benchmark", "research"]
+    },
+    {
+      "key": "task:data-analysis",
+      "terms": ["проанализируй данные", "csv", "jsonl", "метрики", "отчёт по данным", "data analysis"]
+    },
+    {
+      "key": "task:review",
+      "terms": ["код-ревью", "аудит кода", "code review", "pr review"]
+    },
+    {
+      "key": "task:execute",
+      "terms": ["execute-task", "карточка поручения", "executor task card"]
+    },
+    {
+      "key": "task:scout",
+      "terms": ["scout", "быстрый поиск мест"]
+    }
+  ],
+  "discoveryQueries": {
+    "lang:python": "python pytest",
+    "lang:typescript": "typescript",
+    "lang:rust": "rust cargo",
+    "lang:jvm": "java gradle maven",
+    "lang:php": "php composer",
+    "framework:react": "react",
+    "framework:fastapi": "fastapi python",
+    "framework:django": "django python",
+    "framework:flask": "flask python",
+    "infra:docker": "docker dockerfile",
+    "infra:kubernetes": "kubernetes k8s",
+    "infra:terraform": "terraform hcl",
+    "db:mysql": "mysql sql",
+    "db:sqlite": "sqlite",
+    "db:mongodb": "mongodb",
+    "task:docs": "documentation markdown",
+    "task:research": "research analysis",
+    "task:data-analysis": "data analysis csv",
+    "task:review": "code review"
+  }
+}

@@ -5,12 +5,16 @@ import { dirname, isAbsolute, join, relative, sep } from 'node:path';
 import { parseArgs } from 'node:util';
 
 const seed = new URL('../assets/skills.lock', import.meta.url);
+const clientsFile = new URL('../assets/clients.json', import.meta.url);
+const triggersFile = new URL('../assets/routing-triggers.json', import.meta.url);
+const trustedFile = new URL('../assets/trusted-sources.json', import.meta.url);
 const sha = /^[a-f0-9]{40}$/i;
 const label = /^[a-z0-9][a-z0-9-]*$/;
 const stackKey = /^(?:lang|framework|db|orm|ui|graphics|test|infra|ci|concern|task|tool):[a-z0-9][a-z0-9-]*$/;
-const github = /^https:\/\/github\.com\/[a-z\d][a-z\d-]*\/[a-z\d_.-]+$/i;
+const github = /^https:\/\/github\.com\/([a-z\d][a-z\d-]*)\/([a-z\d_.-]+)$/i;
 const bundle = 'https://github.com/Inforberi/agent-skills';
 const lockFile = 'skills.lock';
+const ansiPattern = /[\u001b\u009b][[()#;?]*(?:[0-9]{1,4}(?:;[0-9]{0,4})*)?[0-9A-ORZcf-nqry=><~]/g;
 
 function entries({ version, skills }) {
   if (version !== 1 || !Array.isArray(skills)) throw new Error('Invalid skills.lock format');
@@ -22,10 +26,13 @@ function entries({ version, skills }) {
       ? skill.revision === 'bundle'
       : typeof skill.source === 'string' && github.test(skill.source) && !/\/\.{1,2}$/.test(skill.source)
         && typeof skill.revision === 'string' && sha.test(skill.revision);
+    const validTriggers = skill.triggers === undefined
+      || (Array.isArray(skill.triggers) && skill.triggers.every(t => typeof t === 'string' && t.length > 0 && t.length <= 80));
     if (!validSource || typeof skill.license !== 'string' || !/^[\w.+-]+$/.test(skill.license)
         || !Number.isSafeInteger(skill.maxTokens) || skill.maxTokens < 1
         || !Array.isArray(skill.keys) || !skill.keys.every(key => typeof key === 'string' && stackKey.test(key))
-        || (skill.explicit !== undefined && typeof skill.explicit !== 'boolean')) {
+        || (skill.explicit !== undefined && typeof skill.explicit !== 'boolean')
+        || !validTriggers) {
       throw new Error('Invalid lock entry: ' + skill.name);
     }
     approved.set(skill.name, skill);
@@ -46,6 +53,17 @@ function projectLockPath() {
   return file;
 }
 
+function writeLockAtomic(file, lock, mode) {
+  const draft = mkdtempSync(join(dirname(file), '.skills-lock-'));
+  try {
+    const updated = join(draft, lockFile);
+    writeFileSync(updated, JSON.stringify(lock, null, 2) + '\n', { mode });
+    renameSync(updated, file);
+  } finally {
+    rmSync(draft, { recursive: true, force: true });
+  }
+}
+
 function mergeDefaults(defaults) {
   const file = projectLockPath();
   const text = readFileSync(file, 'utf8');
@@ -62,15 +80,8 @@ function mergeDefaults(defaults) {
   if (oldMockup) lock.skills[lock.skills.indexOf(current)] = replacement;
   lock.skills.push(...missing);
 
-  const draft = mkdtempSync(join(dirname(file), '.skills-lock-'));
-  try {
-    const updated = join(draft, lockFile);
-    writeFileSync(updated, JSON.stringify(lock, null, 2) + '\n', { mode: statSync(file).mode & 0o777 });
-    if (readFileSync(file, 'utf8') !== text) throw new Error('skills.lock changed during initialization');
-    renameSync(updated, file);
-  } finally {
-    rmSync(draft, { recursive: true, force: true });
-  }
+  if (readFileSync(file, 'utf8') !== text) throw new Error('skills.lock changed during initialization');
+  writeLockAtomic(file, lock, statSync(file).mode & 0o777);
 }
 
 function approvedSource(skill, options) {
@@ -128,13 +139,20 @@ function installedHash(directory) {
   return hash.digest('hex');
 }
 
+function clientDirectories() {
+  const data = JSON.parse(readFileSync(clientsFile, 'utf8'));
+  return Object.fromEntries(data.clients.map(client => [client.id, client.skillsDir]));
+}
+
 function diagnose(approved, names, options) {
-  const directories = { codex: '.agents/skills', 'claude-code': '.claude/skills' };
-  if (!Object.hasOwn(directories, options.agent ?? '')) throw new Error('doctor and update support --agent codex or claude-code');
+  const directories = clientDirectories();
+  if (!Object.hasOwn(directories, options.agent ?? '')) {
+    throw new Error('doctor and update support --agent ' + Object.keys(directories).join('|'));
+  }
   const root = directories[options.agent];
   const path = 'skills-lock.json';
   const records = existsSync(path) ? JSON.parse(readFileSync(path, 'utf8')).skills : {};
-  const otherRoots = Object.values(directories).filter(directory => directory !== root);
+  const otherRoots = [...new Set(Object.values(directories))].filter(directory => directory !== root);
   const selected = names.length ? choose(approved, names) : [...approved.values()].filter(skill =>
     existsSync(join(root, skill.name)) || (Object.hasOwn(records ?? {}, skill.name)
       && !otherRoots.some(directory => existsSync(join(directory, skill.name, 'SKILL.md')))));
@@ -155,6 +173,229 @@ function diagnose(approved, names, options) {
   });
 }
 
+function routeSkills(approved, args, values) {
+  if (args.some(key => !stackKey.test(key))) throw new Error('Invalid routing key');
+  const routingConfig = JSON.parse(readFileSync(triggersFile, 'utf8'));
+  const queryText = (values.query ?? '').toLowerCase();
+  const inferredKeys = [];
+
+  if (queryText) {
+    for (const rule of routingConfig.queryTriggers ?? []) {
+      if (rule.terms.some(term => queryText.includes(term.toLowerCase()))) {
+        inferredKeys.push(rule.key);
+      }
+    }
+  }
+
+  const keys = new Set([...args, ...inferredKeys]);
+  const loaded = new Set(values.loaded);
+  const allApproved = [...approved.values()];
+  const matches = allApproved.filter(skill => {
+    if (loaded.has(skill.name) || skill.explicit) return false;
+    if (skill.keys.some(key => keys.has(key))) return true;
+    return Boolean(queryText && skill.triggers?.some(t => queryText.includes(t.toLowerCase())));
+  });
+
+  const allMatchedNames = matches.map(skill => skill.name);
+  const explicitLimit = values.limit !== undefined ? Number(values.limit) : null;
+  if (explicitLimit !== null && (!Number.isInteger(explicitLimit) || explicitLimit < 1)) {
+    throw new Error('--limit must be a positive integer');
+  }
+
+  if (!values.detail) {
+    const out = explicitLimit ? allMatchedNames.slice(0, explicitLimit) : allMatchedNames;
+    console.log(JSON.stringify(out));
+    return;
+  }
+
+  let selected = matches;
+  let capWarning = null;
+  if (explicitLimit !== null) {
+    if (matches.length > explicitLimit) {
+      selected = matches.slice(0, explicitLimit);
+      capWarning = `Matched ${matches.length} skills; capped to ${selected.length} (--limit ${explicitLimit})`;
+    }
+  } else {
+    const isTaskOrTool = skill => skill.keys.length > 0 && skill.keys.every(k => k.startsWith('task:') || k.startsWith('tool:'));
+    const stackSelected = matches.filter(s => !isTaskOrTool(s)).slice(0, 2);
+    const taskSelected = matches.filter(s => isTaskOrTool(s)).slice(0, 1);
+    const chosenSet = new Set([...stackSelected, ...taskSelected].map(s => s.name));
+    selected = matches.filter(s => chosenSet.has(s.name));
+    if (matches.length > selected.length) {
+      capWarning = `Matched ${matches.length} skills; capped to ${selected.length} (max 2 stack + 1 task)`;
+    }
+  }
+
+  const coveredKeys = new Set(
+    allApproved
+      .filter(s => !s.explicit && (loaded.has(s.name) || allMatchedNames.includes(s.name)))
+      .flatMap(s => s.keys)
+  );
+  const uncoveredKeys = [...keys].filter(k => !coveredKeys.has(k)).sort();
+  const discoveryQueries = routingConfig.discoveryQueries ?? {};
+  const suggestedFinds = uncoveredKeys.map(key => {
+    const query = discoveryQueries[key] ?? key.split(':')[1] ?? key;
+    return { key, query, command: `skill-lock.mjs find "${query}"` };
+  });
+
+  console.log(JSON.stringify({
+    skills: selected.map(s => s.name),
+    allMatched: allMatchedNames,
+    inferredKeys: [...new Set(inferredKeys)],
+    uncoveredKeys,
+    suggestedFinds,
+    capWarning,
+  }, null, 2));
+}
+
+function parseFindOutput(rawText) {
+  const clean = rawText.replace(ansiPattern, '');
+  const candidates = [];
+  const seen = new Set();
+
+  for (const rawLine of clean.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line || /^[-=─│┌┐└┘]+$/.test(line)) continue;
+
+    let name = null;
+    let owner = null;
+    let repo = null;
+
+    const atSkill = /([a-z\d][a-z\d-]*)\/([a-z\d_.-]+)@([a-z0-9][a-z0-9-]*)/i.exec(line);
+    const urlMatch = /https:\/\/github\.com\/([a-z\d][a-z\d-]*)\/([a-z\d_.-]+)/i.exec(line);
+    const repoMatch = /(?:^|\s)([a-z\d][a-z\d-]*)\/([a-z\d_.-]+)(?:\s|$)/i.exec(line);
+
+    if (atSkill) {
+      [, owner, repo, name] = atSkill;
+    } else if (urlMatch) {
+      [, owner, repo] = urlMatch;
+      repo = repo.replace(/\.git$/, '');
+      const firstToken = line.split(/\s+/)[0];
+      name = label.test(firstToken) ? firstToken : repo.toLowerCase();
+    } else if (repoMatch) {
+      [, owner, repo] = repoMatch;
+      const tokens = line.split(/\s+/).filter(t => t !== `${owner}/${repo}`);
+      const candidateName = tokens.find(t => label.test(t));
+      name = candidateName ?? repo.toLowerCase();
+    }
+
+    if (!owner || !repo || !name || !label.test(name)) continue;
+    const source = `https://github.com/${owner}/${repo}`;
+    const key = `${source.toLowerCase()}#${name}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    candidates.push({ name, owner, repo, source });
+  }
+  return candidates;
+}
+
+function findSkills(args, values) {
+  const query = args.join(' ').trim();
+  if (!query && !values.input && !process.env.AGENT_SKILLS_FIND_OUTPUT) {
+    throw new Error('Usage: skill-lock.mjs find "<query>" [--input FILE] [--limit N] [--json]');
+  }
+  const limit = Number(values.limit ?? '5');
+  if (!Number.isInteger(limit) || limit < 1) throw new Error('--limit must be a positive integer');
+
+  let rawOutput;
+  if (values.input) {
+    rawOutput = readFileSync(values.input, 'utf8');
+  } else if (process.env.AGENT_SKILLS_FIND_OUTPUT) {
+    rawOutput = process.env.AGENT_SKILLS_FIND_OUTPUT;
+  } else {
+    const res = spawnSync('npx', ['--yes', 'skills@1.7.4', 'find', query], { encoding: 'utf8', timeout: 30_000 });
+    if (res.error) throw res.error;
+    if (res.status !== 0) throw new Error(`skills find failed: ${res.stderr?.trim() || res.status}`);
+    rawOutput = res.stdout;
+  }
+
+  const trusted = JSON.parse(readFileSync(trustedFile, 'utf8'));
+  const trustedSet = new Set((trusted.trustedOwners ?? []).map(o => o.toLowerCase()));
+  const lockSource = existsSync(lockFile) ? readEntries(projectLockPath()) : readEntries(seed);
+
+  const ranked = parseFindOutput(rawOutput)
+    .map((item, idx) => ({
+      ...item,
+      trusted: trustedSet.has(item.owner.toLowerCase()),
+      approved: lockSource.has(item.name),
+      order: idx,
+    }))
+    .sort((a, b) => Number(b.trusted) - Number(a.trusted) || Number(b.approved) - Number(a.approved) || a.order - b.order)
+    .slice(0, limit)
+    .map(({ order, ...rest }) => rest);
+
+  if (values.json) {
+    console.log(JSON.stringify(ranked, null, 2));
+    return;
+  }
+  if (!ranked.length) {
+    console.log('No candidates found.');
+    return;
+  }
+  console.log('NAME | SOURCE | TRUSTED | IN_LOCK');
+  for (const row of ranked) {
+    console.log(`${row.name} | ${row.source} | ${row.trusted ? 'yes' : 'no'} | ${row.approved ? 'yes' : 'no'}`);
+  }
+}
+
+function approveSkill(values) {
+  const name = values.name;
+  const source = values.source?.replace(/\.git$/, '');
+  const revision = values.revision;
+  const license = values.license;
+  const maxTokens = Number(values['max-tokens']);
+  const keys = values.key ?? [];
+  const triggers = values.trigger;
+
+  if (!name || !source || !revision || !license || !Number.isSafeInteger(maxTokens) || !keys.length) {
+    throw new Error('approve requires --name, --source, --revision, --license, --max-tokens, and at least one --key');
+  }
+
+  const ghMatch = github.exec(source);
+  if (!ghMatch) throw new Error('approve requires a canonical GitHub URL https://github.com/owner/repo');
+  const owner = ghMatch[1];
+
+  if (values.auto) {
+    const policyPath = '.agent/discovery-policy.json';
+    if (!existsSync(policyPath)) throw new Error('Auto-approval rejected: .agent/discovery-policy.json not found');
+    const policy = JSON.parse(readFileSync(policyPath, 'utf8'));
+    if (policy.autoApproveTrusted !== true) {
+      throw new Error('Auto-approval rejected: autoApproveTrusted is not enabled');
+    }
+    if (values['has-scripts'] || values['has-hooks']) {
+      throw new Error('Auto-approval rejected: skills with scripts or hooks require manual approval');
+    }
+    const trusted = JSON.parse(readFileSync(trustedFile, 'utf8'));
+    const owners = new Set([...(trusted.trustedOwners ?? []), ...(policy.trustedOwners ?? [])].map(o => o.toLowerCase()));
+    const licenses = new Set([...(trusted.allowedLicenses ?? []), ...(policy.allowedLicenses ?? [])]);
+    const tokenCap = policy.maxAutoApproveTokens ?? trusted.maxAutoApproveTokens ?? 2500;
+    if (!owners.has(owner.toLowerCase())) throw new Error(`Auto-approval rejected: untrusted owner "${owner}"`);
+    if (!licenses.has(license)) throw new Error(`Auto-approval rejected: disallowed license "${license}"`);
+    if (maxTokens > tokenCap) throw new Error(`Auto-approval rejected: maxTokens ${maxTokens} exceeds cap ${tokenCap}`);
+  }
+
+  const file = projectLockPath();
+  const lock = JSON.parse(readFileSync(file, 'utf8'));
+  const entry = {
+    name,
+    source,
+    revision,
+    license,
+    maxTokens,
+    keys,
+    ...(values.explicit ? { explicit: true } : {}),
+    ...(triggers?.length ? { triggers } : {}),
+  };
+
+  const idx = lock.skills.findIndex(s => s.name === name);
+  if (idx >= 0) lock.skills[idx] = entry;
+  else lock.skills.push(entry);
+
+  entries(lock);
+  writeLockAtomic(file, lock, statSync(file).mode & 0o777);
+  console.log(JSON.stringify(entry));
+}
+
 function main() {
   const { values, positionals: [action, ...args] } = parseArgs({
     args: process.argv.slice(2),
@@ -165,6 +406,20 @@ function main() {
       explicit: { type: 'boolean' },
       loaded: { type: 'string', multiple: true },
       'dry-run': { type: 'boolean' },
+      query: { type: 'string' },
+      detail: { type: 'boolean' },
+      limit: { type: 'string' },
+      input: { type: 'string' },
+      json: { type: 'boolean' },
+      name: { type: 'string' },
+      source: { type: 'string' },
+      license: { type: 'string' },
+      'max-tokens': { type: 'string' },
+      key: { type: 'string', multiple: true },
+      trigger: { type: 'string', multiple: true },
+      auto: { type: 'boolean' },
+      'has-scripts': { type: 'boolean' },
+      'has-hooks': { type: 'boolean' },
     },
   });
   if (action === 'init') {
@@ -176,12 +431,11 @@ function main() {
     }
     mergeDefaults(defaults);
   } else if (action === 'route') {
-    if (args.some(key => !stackKey.test(key))) throw new Error('Invalid routing key');
-    const keys = new Set(args);
-    const loaded = new Set(values.loaded);
-    const matches = [...readEntries(projectLockPath()).values()]
-      .filter(skill => !loaded.has(skill.name) && !skill.explicit && skill.keys.some(key => keys.has(key)));
-    console.log(JSON.stringify(matches.map(skill => skill.name)));
+    routeSkills(readEntries(projectLockPath()), args, values);
+  } else if (action === 'find') {
+    findSkills(args, values);
+  } else if (action === 'approve') {
+    approveSkill(values);
   } else if (action === 'install') {
     install(readEntries(projectLockPath()), args, values);
   } else if (action === 'doctor' || action === 'update') {
@@ -205,7 +459,7 @@ function main() {
   } else if (action === 'validate') {
     readEntries(projectLockPath());
   } else {
-    throw new Error('Usage: skill-lock.mjs init | validate | route [--loaded SKILL] KEY... | install|doctor|update --agent ID [--revision SHA] [--explicit] [--dry-run] [SKILL...]');
+    throw new Error('Usage: skill-lock.mjs init | validate | route [--loaded SKILL] [--query TEXT] [--detail] [KEY...] | find "<query>" | approve ... | install|doctor|update --agent ID [--revision SHA] [--explicit] [--dry-run] [SKILL...]');
   }
 }
 

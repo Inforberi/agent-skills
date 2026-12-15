@@ -38,8 +38,12 @@ SCENARIOS = {
                                   "skills/deliver-feature/references/architecture.md"]),
     "setup": (3400, [CORE, "skills/setup-agent-skills/SKILL.md", ROUTING,
                      *(SETUP + file for file in ("revision.md", "installation.md", "apply-rules.md", "client-delegation.md"))]),
+    "delegated-execution": (1850, [CORE, "skills/deliver-feature/SKILL.md",
+                                    "skills/deliver-feature/references/handoff.md", "skills/execute-task/SKILL.md"]),
+    "scout-search": (1750, [CORE, "skills/deliver-feature/SKILL.md",
+                            "skills/deliver-feature/references/handoff.md", "skills/scout/SKILL.md"]),
 }
-EXTERNAL_ROUTES = {"design-to-code": ("unslop",)}
+EXTERNAL_ROUTES = {"design-to-code": (11600, ("unslop",))}
 
 
 def main():
@@ -51,6 +55,7 @@ def main():
     bundle_limits = {item["name"]: item["maxTokens"] for item in skills if item["source"] == "bundle"}
     external_limits = {item["name"]: item["maxTokens"] for item in skills if item["source"] != "bundle"}
     counts = {}
+    description_tokens = 0
     errors = []
 
     def check(label, actual, limit, unit="tokens"):
@@ -79,8 +84,11 @@ def main():
             if not description or not description.group(1).strip():
                 errors.append(f"{name}: description is missing")
                 continue
+            description_tokens += len(encoding.encode_ordinary(f"name: {path.parent.name}\n{description.group(0)}"))
             words = description.group(1).split()
             check(f"{name} description", sum(not re.fullmatch(r"[|>][+-]?", word) for word in words), 25, "words")
+
+    check("always-loaded-metadata", counts[CORE] + description_tokens, 1200)
 
     for name, (limit, paths) in SCENARIOS.items():
         missing = [path for path in paths if path not in counts]
@@ -89,14 +97,14 @@ def main():
         else:
             internal = sum(counts[path] for path in set(paths))
             check(name, internal, limit)
-            external = EXTERNAL_ROUTES.get(name, ())
-            if external:
+            if name in EXTERNAL_ROUTES:
+                total_limit, external = EXTERNAL_ROUTES[name]
                 absent = [profile for profile in external if profile not in external_limits]
                 if absent:
                     errors.append(f"{name}: missing external profiles: {', '.join(absent)}")
-                elif report:
+                else:
                     reserved = sum(external_limits[profile] for profile in external)
-                    print(f"{name}: {internal + reserved} tokens with external reservations ({reserved} tokens reserved)")
+                    check(f"{name} (including {reserved} reserved external tokens)", internal + reserved, total_limit)
 
     if errors:
         raise SystemExit("\n".join(errors))

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -155,6 +155,33 @@ test('optional hook reports scoped stack and preserves bounded failure diagnosti
   assert.equal(context.hookEventName, 'PostToolUse');
   assert.match(context.additionalContext, /\(9\).*\n[\s\S]*lint-failure/);
   assert.ok(!context.additionalContext.includes('beginning'));
+});
+
+test('file edit hook passes one literal path and rejects symlinks outside the scope', t => {
+  const target = project(t);
+  const git = spawnSync('git', ['init', '-q'], { cwd: target.cwd, encoding: 'utf8' });
+  assert.equal(git.status, 0, git.stderr);
+  const scope = join(target.cwd, 'app');
+  mkdirSync(scope);
+  const runner = join(target.cwd, 'quick check.sh');
+  writeFileSync(runner, 'printf "%s\\n" "$#" "$1" >> checked\n');
+  const file = join(scope, 'file with spaces.js');
+  const outside = join(target.cwd, 'outside.js');
+  writeFileSync(file, '');
+  writeFileSync(outside, '');
+  symlinkSync(outside, join(scope, 'linked.js'));
+  const run = (tool_name, file_path) => target.run('project-hook', ['after-file-edit', runner, 'app'], {
+    input: JSON.stringify({ cwd: scope, hook_event_name: 'PostToolUse', tool_name, tool_input: { file_path } }),
+  });
+
+  const success = run('Edit', 'file with spaces.js');
+  assert.equal(success.status, 0, success.stderr);
+  assert.equal(success.stdout, '');
+  assert.equal(run('apply_patch', file).status, 0);
+  const rejected = run('Write', 'linked.js');
+  assert.equal(rejected.status, 1, rejected.stderr);
+  assert.match(rejected.stderr, /regular file inside the hook scope/);
+  assert.equal(readFileSync(join(scope, 'checked'), 'utf8'), `1\n${realpathSync(file)}\n`);
 });
 
 test('a project lock cannot delegate approval to a file outside the project', t => {

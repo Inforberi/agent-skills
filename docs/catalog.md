@@ -6,8 +6,8 @@
 
 | Скиллы | Источник |
 | --- | --- |
-| `setup-agent-skills` | [Подбор и установка скиллов по контексту проекта](../skills/setup-agent-skills/SKILL.md). |
-| `deliver-feature`, `design-from-brief`, `build-from-design`, `design-system`, `product-ui` | Этот репозиторий. |
+| `setup-agent-skills` | [Подбор и установка скиллов под клиент и стек](../skills/setup-agent-skills/SKILL.md). |
+| `deliver-feature`, `execute-task`, `scout`, `design-from-brief`, `build-from-design`, `design-system`, `product-ui` | Этот репозиторий. |
 | `ponytail` | [DietrichGebert/ponytail](https://github.com/DietrichGebert/ponytail/tree/96608e078b2d5ea607c5c3b8b5a54d1c1fba6846/skills/ponytail), версия 5.3.3, коммит `96608e078b2d5ea607c5c3b8b5a54d1c1fba6846`. Локальная адаптация уточняет поддерживаемость решения и регрессионные проверки по риску. [Лицензия MIT](../skills/ponytail/LICENSE) |
 
 Для переключателей режима и хуков см. [официальную установку Ponytail](https://github.com/DietrichGebert/ponytail/blob/main/INSTALL.md). Если плагин уже установлен, выбирайте его версию при работе в этом агенте.

@@ -1,13 +1,13 @@
 # Установка из skills.lock
 
-Запускай [установщик](../scripts/skill-lock.mjs) из корня проекта. Путь ниже означает установленную копию `setup-agent-skills`. Для CLI нужен Node.js 22.20 или новее.
+Запускай [установщик](../scripts/skill-lock.mjs) из корня проекта (нужен Node.js 22.20+). Идентификатор клиента `<client>` бери из `.agent/client.json` или [clients.json](../assets/clients.json).
 
 ```sh
 node "/path/to/setup-agent-skills/scripts/skill-lock.mjs" init
-node "/path/to/setup-agent-skills/scripts/skill-lock.mjs" route lang:python framework:fastapi concern:data
-node "/path/to/setup-agent-skills/scripts/skill-lock.mjs" install --agent codex --revision "$REVISION" deliver-feature
+node "/path/to/setup-agent-skills/scripts/skill-lock.mjs" route --query "<запрос>" --detail lang:python framework:fastapi
+node "/path/to/setup-agent-skills/scripts/skill-lock.mjs" install --agent "<client>" --revision "$REVISION" deliver-feature execute-task scout
 ```
 
-`init` дополняет [реестр](../assets/skills.lock) новыми профилями набора и сохраняет проектные записи. Прежняя стандартная запись Unslop получает маршрут по макету. `route` принимает ключи задачи и повторяемый `--loaded`. Внешний источник берётся по SHA записи, профили набора — по [ревизии набора](revision.md). Используй `--dry-run` для предварительного просмотра установки. Флаг `--explicit` применяется только по прямому запросу к записи с `explicit: true`. Для Claude Code клиент — `claude-code`.
+`init` дополняет [реестр](../assets/skills.lock) профилями набора, сохраняя проектные записи. `route` поддерживает ключи, `--query`, `--loaded` и `--detail`. Внешний источник берётся по SHA записи, профили набора — по [ревизии набора](revision.md). Используй `--dry-run` для предпросмотра и `--explicit` только по прямому запросу к записи с `explicit: true`.
 
-После установки запусти `doctor --agent codex --revision "$REVISION" ИМЕНА` тем же скриптом. Для ручной установки сверь запись lock и файлы утверждённого снимка через штатные средства клиента. При частичном сбое повтори только недостающие из того же снимка.
+После установки запусти `doctor --agent "<client>" --revision "$REVISION" ИМЕНА` (для клиента с `skillsCliAgent: null` проверь файлы в `.agents/skills` вручную). При частичном сбое повтори только недостающие.

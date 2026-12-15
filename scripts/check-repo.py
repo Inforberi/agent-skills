@@ -33,16 +33,44 @@ for line in integrations.split("\n## ", 1)[0].splitlines():
     if line.startswith("| `"):
         external.update(re.findall(r"`([a-z0-9-]+)`", line.split("|")[1]))
 
-for name in ("setup-agent-skills", "deliver-feature"):
-    path = skills / name / "SKILL.md"
+routing = skills / "deliver-feature/references/project-routing.md"
+for path in (skills / "setup-agent-skills/SKILL.md", routing):
     for line in path.read_text(encoding="utf-8").splitlines():
         if not line.lstrip().startswith("|"):
             continue
         for profile in re.findall(r"`([a-z0-9-]+)`", line):
-            if name == "deliver-feature" and profile in external:
+            if path == routing and profile in external:
                 continue
             if not (skills / profile / "SKILL.md").is_file():
                 errors.append(f"{path.relative_to(root)}: unknown profile {profile}")
+
+assets_dir = skills / "setup-agent-skills/assets"
+clients_cfg = json.loads((assets_dir / "clients.json").read_text(encoding="utf-8"))
+if clients_cfg.get("version") != 1 or not isinstance(clients_cfg.get("clients"), list) or not clients_cfg["clients"]:
+    errors.append("clients.json: invalid version or empty clients list")
+else:
+    for entry in clients_cfg["clients"]:
+        for req in ("id", "instructionsFile", "skillsDir", "importMode", "subagents", "hooks"):
+            if req not in entry:
+                errors.append(f"clients.json: {entry.get('id', '?')} missing {req}")
+
+trusted_cfg = json.loads((assets_dir / "trusted-sources.json").read_text(encoding="utf-8"))
+if trusted_cfg.get("version") != 1 or not trusted_cfg.get("trustedOwners") or not trusted_cfg.get("allowedLicenses"):
+    errors.append("trusted-sources.json: missing required fields")
+
+triggers_cfg = json.loads((assets_dir / "routing-triggers.json").read_text(encoding="utf-8"))
+if triggers_cfg.get("version") != 1 or not triggers_cfg.get("queryTriggers") or not triggers_cfg.get("discoveryQueries"):
+    errors.append("routing-triggers.json: missing required fields")
+
+neutral_targets = [root / "AGENTS.md", skills / "setup-agent-skills/references/project-rules.md", *sorted(skills.glob("*/SKILL.md"))]
+for path in neutral_targets:
+    text = path.read_text(encoding="utf-8")
+    rel = path.relative_to(root)
+    if re.search(r"\b(?:Codex|Claude Code|Gemini CLI)\b", text):
+        errors.append(f"{rel}: must stay client-neutral (avoid naming Codex/Claude Code/Gemini CLI)")
+    if path.name != "AGENTS.md":
+        if re.search(r"\b202\d-\d{2}-\d{2}\b", text) or re.search(r"\b[0-9a-f]{40}\b", text):
+            errors.append(f"{rel}: contains volatile date or 40-hex SHA")
 
 if errors:
     raise SystemExit("\n".join(errors))

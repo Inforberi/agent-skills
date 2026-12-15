@@ -1,0 +1,180 @@
+{
+  "version": 1,
+  "clients": [
+    {
+      "id": "codex",
+      "name": "Codex",
+      "instructionsFile": "AGENTS.md",
+      "sharedInstructionsFile": "AGENTS.md",
+      "importMode": "direct",
+      "skillsDir": ".agents/skills",
+      "sharedSkillsDir": ".agents/skills",
+      "skillsCliAgent": "codex",
+      "subagents": {
+        "supported": true,
+        "profilesDir": ".codex/agents",
+        "modelSelection": true
+      },
+      "hooks": {
+        "supported": true,
+        "configPath": ".codex/hooks.json",
+        "events": ["SessionStart", "PreToolUse", "PostToolUse"]
+      },
+      "envSignals": ["CODEX_SANDBOX", "CODEX_CI", "CODEX_THREAD_ID"],
+      "projectMarkers": [".codex"],
+      "docsUrl": "https://developers.openai.com/codex/guides/agents-md"
+    },
+    {
+      "id": "claude-code",
+      "name": "Claude Code",
+      "instructionsFile": "CLAUDE.md",
+      "sharedInstructionsFile": "AGENTS.md",
+      "importMode": "at-import",
+      "skillsDir": ".claude/skills",
+      "sharedSkillsDir": ".agents/skills",
+      "skillsCliAgent": "claude-code",
+      "subagents": {
+        "supported": true,
+        "profilesDir": ".claude/agents",
+        "modelSelection": true
+      },
+      "hooks": {
+        "supported": true,
+        "configPath": ".claude/settings.json",
+        "events": ["SessionStart", "PreToolUse", "PostToolUse"]
+      },
+      "envSignals": ["CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT"],
+      "projectMarkers": [".claude", "CLAUDE.md"],
+      "docsUrl": "https://code.claude.com/docs/en/memory"
+    },
+    {
+      "id": "gemini-cli",
+      "name": "Gemini CLI",
+      "instructionsFile": "GEMINI.md",
+      "sharedInstructionsFile": "AGENTS.md",
+      "importMode": "at-import",
+      "skillsDir": ".gemini/skills",
+      "sharedSkillsDir": ".agents/skills",
+      "skillsCliAgent": "gemini-cli",
+      "subagents": {
+        "supported": true,
+        "profilesDir": ".gemini/agents",
+        "modelSelection": true
+      },
+      "hooks": {
+        "supported": true,
+        "configPath": ".gemini/settings.json",
+        "events": ["SessionStart", "BeforeTool", "AfterTool"]
+      },
+      "envSignals": ["GEMINI_CLI"],
+      "projectMarkers": [".gemini", "GEMINI.md"],
+      "docsUrl": "https://geminicli.com/docs/"
+    },
+    {
+      "id": "antigravity",
+      "name": "Antigravity",
+      "instructionsFile": "AGENTS.md",
+      "sharedInstructionsFile": "AGENTS.md",
+      "importMode": "direct",
+      "skillsDir": ".agents/skills",
+      "sharedSkillsDir": ".agents/skills",
+      "skillsCliAgent": "antigravity",
+      "subagents": {
+        "supported": true,
+        "modelSelection": true
+      },
+      "hooks": {
+        "supported": false
+      },
+      "envSignals": ["ANTIGRAVITY_CLI", "AGY_ACCOUNT"],
+      "projectMarkers": [".antigravity"],
+      "docsUrl": "https://agentskills.io"
+    },
+    {
+      "id": "cursor",
+      "name": "Cursor",
+      "instructionsFile": "AGENTS.md",
+      "sharedInstructionsFile": "AGENTS.md",
+      "cursorRuleFile": ".cursor/rules/agent-skills.mdc",
+      "importMode": "mdc",
+      "skillsDir": ".cursor/skills",
+      "sharedSkillsDir": ".agents/skills",
+      "skillsCliAgent": "cursor",
+      "subagents": {
+        "supported": true,
+        "modelSelection": true
+      },
+      "hooks": {
+        "supported": true,
+        "configPath": ".cursor/hooks.json",
+        "events": ["beforeReadFile", "afterFileEdit"]
+      },
+      "envSignals": ["CURSOR_TRACE_ID", "CURSOR_AGENT"],
+      "projectMarkers": [".cursor"],
+      "docsUrl": "https://docs.cursor.com/context/rules"
+    },
+    {
+      "id": "github-copilot",
+      "name": "GitHub Copilot",
+      "instructionsFile": "AGENTS.md",
+      "sharedInstructionsFile": "AGENTS.md",
+      "secondaryInstructionsFile": ".github/copilot-instructions.md",
+      "importMode": "managed-copy",
+      "skillsDir": ".github/skills",
+      "sharedSkillsDir": ".agents/skills",
+      "skillsCliAgent": "github-copilot",
+      "subagents": {
+        "supported": true,
+        "profilesDir": ".github/agents",
+        "modelSelection": true
+      },
+      "hooks": {
+        "supported": false
+      },
+      "envSignals": ["COPILOT_AGENT"],
+      "projectMarkers": [".github/copilot-instructions.md"],
+      "docsUrl": "https://docs.github.com/en/copilot/customizing-copilot/adding-repository-custom-instructions-for-github-copilot"
+    },
+    {
+      "id": "opencode",
+      "name": "OpenCode",
+      "instructionsFile": "AGENTS.md",
+      "sharedInstructionsFile": "AGENTS.md",
+      "importMode": "direct",
+      "skillsDir": ".agents/skills",
+      "sharedSkillsDir": ".agents/skills",
+      "skillsCliAgent": "opencode",
+      "subagents": {
+        "supported": true,
+        "profilesDir": ".opencode/agents",
+        "modelSelection": true
+      },
+      "hooks": {
+        "supported": false
+      },
+      "envSignals": ["OPENCODE"],
+      "projectMarkers": [".opencode", "opencode.json"],
+      "docsUrl": "https://opencode.ai/docs"
+    },
+    {
+      "id": "generic",
+      "name": "Generic Agent",
+      "instructionsFile": "AGENTS.md",
+      "sharedInstructionsFile": "AGENTS.md",
+      "importMode": "direct",
+      "skillsDir": ".agents/skills",
+      "sharedSkillsDir": ".agents/skills",
+      "skillsCliAgent": null,
+      "subagents": {
+        "supported": false,
+        "modelSelection": false
+      },
+      "hooks": {
+        "supported": false
+      },
+      "envSignals": [],
+      "projectMarkers": [],
+      "docsUrl": "https://agentskills.io"
+    }
+  ]
+}

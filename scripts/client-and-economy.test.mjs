@@ -1,0 +1,313 @@
+import assert from 'node:assert/strict';
+import { execFileSync, spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import test from 'node:test';
+import { fileURLToPath } from 'node:url';
+
+const setup = new URL('../skills/setup-agent-skills/', import.meta.url);
+const script = name => fileURLToPath(new URL('scripts/' + name + '.mjs', setup));
+const revision = '1234567890abcdef1234567890abcdef12345678';
+
+function tempRepo(t) {
+  const dir = mkdtempSync(join(tmpdir(), 'agent-skills-e2e-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  return {
+    dir,
+    put(rel, content) {
+      const target = join(dir, rel);
+      mkdirSync(dirname(target), { recursive: true });
+      writeFileSync(target, content);
+      return target;
+    },
+    run(name, args = [], options = {}) {
+      const res = spawnSync(process.execPath, [script(name), ...args], {
+        cwd: dir,
+        encoding: 'utf8',
+        ...options,
+      });
+      assert.ifError(res.error);
+      return res;
+    },
+  };
+}
+
+function cleanEnv(extra = {}) {
+  const env = { ...process.env };
+  for (const key of [
+    'AGENT_SKILLS_CLIENT', 'CODEX_SANDBOX', 'CODEX_CI', 'CODEX_THREAD_ID',
+    'CLAUDECODE', 'CLAUDE_CODE_ENTRYPOINT', 'GEMINI_CLI',
+    'ANTIGRAVITY_CLI', 'AGY_ACCOUNT', 'CURSOR_TRACE_ID', 'CURSOR_AGENT',
+    'COPILOT_AGENT', 'OPENCODE',
+  ]) {
+    delete env[key];
+  }
+  return { ...env, ...extra };
+}
+
+test('detect-client identifies explicit, env, marker, and generic clients and writes models.json', t => {
+  const repo = tempRepo(t);
+
+  const generic = repo.run('detect-client', ['--json'], { env: cleanEnv() });
+  assert.equal(generic.status, 0, generic.stderr);
+  assert.equal(JSON.parse(generic.stdout).client, 'generic');
+  assert.equal(JSON.parse(generic.stdout).confidence, 'low');
+
+  const gemini = repo.run('detect-client', ['--json'], { env: cleanEnv({ GEMINI_CLI: '1' }) });
+  assert.equal(gemini.status, 0, gemini.stderr);
+  assert.equal(JSON.parse(gemini.stdout).client, 'gemini-cli');
+  assert.equal(JSON.parse(gemini.stdout).confidence, 'high');
+
+  repo.put('.cursor/settings.json', '{}');
+  const cursor = repo.run('detect-client', ['--json'], { env: cleanEnv() });
+  assert.equal(cursor.status, 0, cursor.stderr);
+  assert.equal(JSON.parse(cursor.stdout).client, 'cursor');
+  assert.equal(JSON.parse(cursor.stdout).confidence, 'medium');
+
+  const written = repo.run('detect-client', [
+    '--client', 'claude-code',
+    '--models', 'orchestrator=opus,executor=haiku,scout=haiku',
+    '--write',
+    '--json',
+  ], { env: cleanEnv() });
+  assert.equal(written.status, 0, written.stderr);
+  const clientJson = JSON.parse(readFileSync(join(repo.dir, '.agent', 'client.json'), 'utf8'));
+  const modelsJson = JSON.parse(readFileSync(join(repo.dir, '.agent', 'models.json'), 'utf8'));
+  assert.equal(clientJson.client, 'claude-code');
+  assert.equal(clientJson.confidence, 'explicit');
+  assert.deepEqual(modelsJson.tiers, {
+    orchestrator: 'opus',
+    executor: 'haiku',
+    scout: 'haiku',
+    reviewer: 'inherit',
+  });
+
+  const invalid = repo.run('detect-client', ['--models', 'bad=model'], { env: cleanEnv() });
+  assert.equal(invalid.status, 1);
+  assert.match(invalid.stderr, /Unknown tier/);
+});
+
+test('install-project-rules supports gemini-cli, cursor, github-copilot, and multi-client runs', t => {
+  const repo = tempRepo(t);
+  const res = repo.run('install-project-rules', ['--client', 'gemini-cli', '--client', 'cursor', '--client', 'github-copilot']);
+  assert.equal(res.status, 0, res.stderr);
+
+  assert.ok(existsSync(join(repo.dir, 'AGENTS.md')));
+  assert.equal(readFileSync(join(repo.dir, 'GEMINI.md'), 'utf8'), '@AGENTS.md\n');
+  const mdc = readFileSync(join(repo.dir, '.cursor', 'rules', 'agent-skills.mdc'), 'utf8');
+  assert.match(mdc, /^---\ndescription: Agent Skills project rules\nalwaysApply: true\n---/);
+  assert.match(mdc, /<!-- Inforberi\/agent-skills:start -->/);
+  const copilot = readFileSync(join(repo.dir, '.github', 'copilot-instructions.md'), 'utf8');
+  assert.match(copilot, /<!-- Inforberi\/agent-skills:start -->/);
+
+  // Idempotent repeat
+  const repeat = repo.run('install-project-rules', ['--client', 'gemini-cli', '--client', 'cursor', '--client', 'github-copilot']);
+  assert.equal(repeat.status, 0, repeat.stderr);
+  assert.equal(readFileSync(join(repo.dir, '.cursor', 'rules', 'agent-skills.mdc'), 'utf8'), mdc);
+  assert.equal(readFileSync(join(repo.dir, '.github', 'copilot-instructions.md'), 'utf8'), copilot);
+});
+
+test('quiet-run prints one line on pass and bounded tail on failure or timeout', t => {
+  const repo = tempRepo(t);
+  const noisy = repo.put('noisy.mjs', 'console.log("INNER_STDOUT_NOISE");\n');
+  const ok = repo.run('quiet-run', ['--', process.execPath, noisy]);
+  assert.equal(ok.status, 0, ok.stderr);
+  assert.equal(ok.stdout.trimEnd().split('\n').length, 1);
+  assert.match(ok.stdout, /^ok: /);
+  assert.ok(!ok.stdout.includes('INNER_STDOUT_NOISE'));
+
+  const fail = repo.run('quiet-run', ['--tail', '3', '--', process.execPath, '-e', 'for (let i=1;i<=10;i++) console.log("line-"+i); process.exit(4);']);
+  assert.equal(fail.status, 4);
+  assert.match(fail.stderr, /fail \(4,/);
+  assert.ok(!fail.stderr.includes('line-1\n'));
+  assert.ok(fail.stderr.includes('line-10'));
+
+  const timedOut = repo.run('quiet-run', ['--timeout', '150', '--', process.execPath, '-e', 'setTimeout(() => {}, 5000);']);
+  assert.equal(timedOut.status, 124);
+  assert.match(timedOut.stderr, /timeout/);
+});
+
+test('context-pack extracts ranges, symbols, signatures, related tests, and uses sha cache', t => {
+  const repo = tempRepo(t);
+  repo.put('src/calc.mjs', [
+    'export function helper(x) {',
+    '  return x * 2;',
+    '}',
+    '',
+    'export function add(a, b) {',
+    '  return a + b;',
+    '}',
+  ].join('\n'));
+  repo.put('src/calc.test.mjs', 'import { add } from "./calc.mjs";\n');
+  repo.put('.agent/stack.json', JSON.stringify({ modules: [{ path: '.', checks: ['node --test'] }] }));
+
+  const sym = repo.run('context-pack', ['--json', 'src/calc.mjs#add']);
+  assert.equal(sym.status, 0, sym.stderr);
+  const parsed = JSON.parse(sym.stdout);
+  assert.equal(parsed.items[0].kind, 'symbol');
+  assert.match(parsed.items[0].snippet, /return a \+ b/);
+  assert.deepEqual(parsed.relatedTests, ['src/calc.test.mjs']);
+  assert.equal(parsed.checkCommand, 'node --test');
+  assert.equal(parsed.cacheHits, 0);
+
+  const cached = repo.run('context-pack', ['--json', 'src/calc.mjs']);
+  assert.equal(cached.status, 0, cached.stderr);
+  const summary = JSON.parse(cached.stdout);
+  assert.equal(summary.cacheHits, 1);
+  assert.equal(summary.items[0].kind, 'summary');
+  assert.match(summary.items[0].snippet, /1: export function helper/);
+
+  const card = repo.run('context-pack', ['--card', '--goal', 'Fix add', 'src/calc.mjs:5-7']);
+  assert.equal(card.status, 0, card.stderr);
+  assert.match(card.stdout, /^GOAL: Fix add/m);
+  assert.match(card.stdout, /^FILES: src\/calc\.mjs:5-7/m);
+  assert.match(card.stdout, /^CHECK: node --test/m);
+
+  const traversal = repo.run('context-pack', ['../outside.txt']);
+  assert.equal(traversal.status, 1);
+});
+
+test('project-hook before-read warns on duplicate unchanged reads and resets on edit or session', t => {
+  const repo = tempRepo(t);
+  execFileSync('git', ['init', '-q'], { cwd: repo.dir });
+  const bigLines = Array.from({ length: 320 }, (_, i) => `const v${i} = ${i};`).join('\n');
+  const file = repo.put('big.js', bigLines);
+
+  const readEvent = (extra = {}) => JSON.stringify({
+    cwd: repo.dir,
+    hook_event_name: 'BeforeTool',
+    tool_name: 'read_file',
+    tool_input: { file_path: file, ...extra },
+  });
+
+  const first = repo.run('project-hook', ['before-read'], { input: readEvent() });
+  assert.equal(first.status, 0, first.stderr);
+  assert.match(JSON.parse(first.stdout).hookSpecificOutput.additionalContext, /320 строк/);
+
+  const second = repo.run('project-hook', ['before-read'], { input: readEvent() });
+  assert.equal(second.status, 0, second.stderr);
+  assert.match(JSON.parse(second.stdout).hookSpecificOutput.additionalContext, /не менялся с прошлого чтения/);
+
+  // Modify file: next read should not warn about unchanged duplicate
+  writeFileSync(file, bigLines + '\nconst extra = 1;\n');
+  const afterChange = repo.run('project-hook', ['before-read'], { input: readEvent({ start_line: 300, end_line: 321 }) });
+  assert.equal(afterChange.status, 0, afterChange.stderr);
+  assert.equal(afterChange.stdout, '');
+
+  // Session start resets read-ledger
+  const session = repo.run('project-hook', ['session'], {
+    input: JSON.stringify({ cwd: repo.dir, hook_event_name: 'SessionStart' }),
+  });
+  assert.equal(session.status, 0, session.stderr);
+  assert.equal(existsSync(join(repo.dir, '.agent', 'read-ledger.json')), false);
+});
+
+test('detect-stack detects django/terraform, caches per scope without untracked churn, and invalidates on dirty source edits', t => {
+  const repo = tempRepo(t);
+  execFileSync('git', ['init', '-q'], { cwd: repo.dir });
+  repo.put('requirements.txt', 'Django==5.1\npytest\n');
+  repo.put('infra/main.tf', 'terraform {}\n');
+  repo.put('app.go', 'package main\n');
+  execFileSync('git', ['add', '-A'], { cwd: repo.dir });
+  execFileSync('git', ['-c', 'user.name=T', '-c', 'user.email=t@e', '-c', 'commit.gpgSign=false', 'commit', '-qm', 'init'], { cwd: repo.dir });
+
+  const first = repo.run('detect-stack', ['--write', '--json']);
+  assert.equal(first.status, 0, first.stderr);
+  const parsed = JSON.parse(first.stdout);
+  assert.ok(parsed.keys.includes('framework:django'));
+  assert.ok(parsed.keys.includes('infra:terraform'));
+  assert.ok(existsSync(join(repo.dir, '.agent', 'cache', 'stack-cache.json')));
+
+  // .agent/stack.json must not falsely trigger antigravity client detection
+  const clientAfter = repo.run('detect-client', ['--json'], { env: cleanEnv() });
+  assert.equal(clientAfter.status, 0, clientAfter.stderr);
+  assert.equal(JSON.parse(clientAfter.stdout).client, 'generic');
+
+  // Repeated --write runs keep 1 entry per scope even when .agent/ is untracked
+  const second = repo.run('detect-stack', ['--write', '--json']);
+  assert.equal(second.status, 0, second.stderr);
+  assert.deepEqual(JSON.parse(second.stdout), parsed);
+  const cacheObj = JSON.parse(readFileSync(join(repo.dir, '.agent', 'cache', 'stack-cache.json'), 'utf8'));
+  assert.equal(Object.keys(cacheObj.entries).length, 1);
+
+  // Two quick dirty edits to a source file must invalidate cache and update concerns
+  repo.put('app.go', 'package main\nvar x = 1\n');
+  const dirty1 = JSON.parse(repo.run('detect-stack', ['--json']).stdout);
+  assert.deepEqual(dirty1.concerns, []);
+  repo.put('app.go', 'package main\nfunc f() { go func() {}() }\n');
+  const dirty2 = JSON.parse(repo.run('detect-stack', ['--json']).stdout);
+  assert.deepEqual(dirty2.concerns, ['concurrency']);
+});
+
+test('skill-lock supports query routing, trusted find ranking, multi-client doctor, and approve policy', t => {
+  const repo = tempRepo(t);
+  assert.equal(repo.run('skill-lock', ['init']).status, 0);
+
+  const route = repo.run('skill-lock', ['route', '--query', 'Сверстай экран по макету из figma и проверь миграцию', '--detail', 'lang:go', 'framework:nextjs', 'framework:sveltekit', 'infra:terraform']);
+  assert.equal(route.status, 0, route.stderr);
+  const detail = JSON.parse(route.stdout);
+  assert.ok(detail.inferredKeys.includes('task:build-from-design'));
+  assert.ok(detail.skills.length <= 3);
+  assert.ok(detail.capWarning);
+  assert.ok(detail.uncoveredKeys.includes('infra:terraform'));
+  assert.ok(detail.suggestedFinds.some(f => f.key === 'infra:terraform' && f.query === 'terraform hcl'));
+
+  // Find with offline fixture output
+  const findOutput = repo.put('find.txt', [
+    '\u001b[32msome-other/repo@custom-tf\u001b[0m',
+    'hashicorp/terraform-skills@terraform-hcl',
+    'vercel-labs/agent-skills@react-perf',
+  ].join('\n'));
+  const found = repo.run('skill-lock', ['find', 'terraform', '--input', findOutput, '--json']);
+  assert.equal(found.status, 0, found.stderr);
+  const rows = JSON.parse(found.stdout);
+  assert.equal(rows[0].owner, 'hashicorp');
+  assert.equal(rows[0].trusted, true);
+  assert.equal(rows[1].trusted, true);
+  assert.equal(rows.at(-1).trusted, false);
+
+  // Auto-approval blocked by default
+  const blockedNoPolicy = repo.run('skill-lock', [
+    'approve', '--auto', '--name', 'terraform-hcl',
+    '--source', 'https://github.com/hashicorp/terraform-skills',
+    '--revision', revision, '--license', 'MIT', '--max-tokens', '500', '--key', 'infra:terraform',
+  ]);
+  assert.equal(blockedNoPolicy.status, 1);
+
+  repo.put('.agent/discovery-policy.json', JSON.stringify({ autoApproveTrusted: true }));
+  const blockedScripts = repo.run('skill-lock', [
+    'approve', '--auto', '--has-scripts', '--name', 'terraform-hcl',
+    '--source', 'https://github.com/hashicorp/terraform-skills',
+    '--revision', revision, '--license', 'MIT', '--max-tokens', '500', '--key', 'infra:terraform',
+  ]);
+  assert.equal(blockedScripts.status, 1);
+  assert.match(blockedScripts.stderr, /scripts or hooks/);
+
+  const approved = repo.run('skill-lock', [
+    'approve', '--auto', '--name', 'terraform-hcl',
+    '--source', 'https://github.com/hashicorp/terraform-skills',
+    '--revision', revision, '--license', 'MIT', '--max-tokens', '500', '--key', 'infra:terraform',
+  ]);
+  assert.equal(approved.status, 0, approved.stderr);
+
+  // Multi-client doctor for gemini-cli
+  const skillDir = join(repo.dir, '.gemini', 'skills', 'terraform-hcl');
+  mkdirSync(skillDir, { recursive: true });
+  const content = '# Terraform\n';
+  writeFileSync(join(skillDir, 'SKILL.md'), content);
+  repo.put('skills-lock.json', JSON.stringify({
+    version: 1,
+    skills: {
+      'terraform-hcl': {
+        source: 'hashicorp/terraform-skills',
+        ref: revision,
+        computedHash: createHash('sha256').update('SKILL.md').update(content).digest('hex'),
+      },
+    },
+  }));
+  const doc = repo.run('skill-lock', ['doctor', '--agent', 'gemini-cli', 'terraform-hcl']);
+  assert.equal(doc.status, 0, doc.stderr);
+  assert.equal(JSON.parse(doc.stdout)[0].status, 'ok');
+});

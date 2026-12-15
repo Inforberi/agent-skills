@@ -1,5 +1,6 @@
 import { execFileSync } from 'node:child_process';
-import { accessSync, constants, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmdirSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { accessSync, constants, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmdirSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { delimiter, join, posix, relative, resolve, sep } from 'node:path';
 import { parseArgs } from 'node:util';
 
@@ -12,13 +13,13 @@ const security = /(?:^|[\W_])(?:auth(?:entication|orization)?|tokens?|sessions?|
 const concurrency = /\b(?:go\s+(?:func\b|\w+(?:\.\w+)*\s*\()|sync\.\w+|errgroup\.|async\b|await\b|(?:std::)?thread::|threading\.)/;
 const compose = /^(?:docker-)?compose(?:[.-][\w-]+)?\.ya?ml$/;
 const categories = {
-  framework: ['nextjs', 'sveltekit', 'svelte', 'react', 'vue', 'fastapi', 'angular', 'nestjs', 'express', 'strapi'],
+  framework: ['nextjs', 'sveltekit', 'svelte', 'react', 'vue', 'fastapi', 'django', 'flask', 'angular', 'nestjs', 'express', 'strapi'],
   db: ['postgresql', 'mysql', 'sqlite', 'mongodb', 'redis'],
   orm: ['prisma', 'drizzle', 'typeorm', 'gorm', 'sqlalchemy'],
   ui: ['tailwind', 'shadcn', 'radix', 'tokens'],
   graphics: ['threejs', 'react-three-fiber', 'canvas', 'webgl'],
   test: ['vitest', 'jest', 'playwright', 'cypress', 'pytest'],
-  infra: ['docker', 'kubernetes', 'nginx', 'traefik', 'pm2'],
+  infra: ['docker', 'kubernetes', 'terraform', 'nginx', 'traefik', 'pm2'],
   ci: ['github-actions', 'gitlab-ci'],
   tool: ['figma', 'openpencil'],
 };
@@ -99,6 +100,29 @@ function importedPackages(line) {
   return packages;
 }
 
+function* patchLines(patch) {
+  let inHunk = false;
+  for (const line of patch.split('\n')) {
+    if (line.startsWith('diff --')) inHunk = false;
+    else if (line.startsWith('@@ ') || line.startsWith('@@@ ')) inHunk = true;
+    else if (inHunk && (line[0] === '+' || line[0] === '-')) yield line.slice(1);
+  }
+}
+
+function scanDiff(base, paths, root, inspect) {
+  let patch;
+  try {
+    patch = git([...base, '--unified=0', '--', ...paths.map(file => `:(literal)${file}`)], root);
+  } catch (error) {
+    if (paths.length < 2 || !['E2BIG', 'ENOBUFS'].includes(error.code)) throw error;
+    const middle = Math.floor(paths.length / 2);
+    scanDiff(base, paths.slice(0, middle), root, inspect);
+    scanDiff(base, paths.slice(middle), root, inspect);
+    return;
+  }
+  inspect(patchLines(patch));
+}
+
 function inScope(path, scope) {
   return scope === '.' || path === scope || path.startsWith(scope + '/');
 }
@@ -116,10 +140,17 @@ function inspect(file, path, text, files, readText) {
   if (marker === 'pyproject.toml') {
     stacks.python = version(/^\s*requires-python\s*=\s*["']([^"']+)/m);
     if (/["']fastapi(?=[\s"'\[=<>!~;])|^\s*fastapi\s*=/im.test(text)) stacks.fastapi = null;
-    for (const name of ['sqlalchemy', 'pytest', 'redis', 'pymongo']) {
+    for (const name of ['django', 'flask', 'sqlalchemy', 'pytest', 'redis', 'pymongo']) {
       if (new RegExp(`["']${name}(?=[\\s"'\\[=<>!~;])|^\\s*${name}\\s*=`, 'im').test(text)) stacks[name === 'pymongo' ? 'mongodb' : name] = null;
     }
   }
+  if (/^requirements(?:-[\w-]+)?\.txt$/i.test(marker)) {
+    stacks.python ??= null;
+    for (const name of ['fastapi', 'django', 'flask', 'sqlalchemy', 'pytest', 'redis', 'pymongo']) {
+      if (new RegExp(`^\\s*${name}(?:[\\s\\[=<>!~;]|$)`, 'im').test(text)) stacks[name === 'pymongo' ? 'mongodb' : name] = null;
+    }
+  }
+  if (/\.tf$/i.test(marker)) stacks.terraform = null;
   if (/^(?:pom\.xml|build\.gradle(?:\.kts)?)$/.test(marker)) stacks.jvm = null;
   if (marker.endsWith('.csproj')) stacks.dotnet = version(/<TargetFrameworks?>([^<]+)/);
   if (marker === 'composer.json') stacks.php = packageJson(text).require?.php ?? null;
@@ -204,23 +235,116 @@ function inspect(file, path, text, files, readText) {
   return { stacks, installed, checks, layers, priority };
 }
 
-function writeSnapshot(root, result) {
-  const directory = join(root, '.agent');
+function writeJsonFile(directory, filename, data) {
   try {
-    mkdirSync(directory);
+    mkdirSync(directory, { recursive: true });
   } catch (error) {
     if (error.code !== 'EEXIST') throw error;
   }
   if (!lstatSync(directory).isDirectory()) throw new Error('.agent must be a regular directory');
   const draft = mkdtempSync(join(directory, '.stack-'));
-  const file = join(draft, 'stack.json');
+  const file = join(draft, filename);
   try {
-    writeFileSync(file, JSON.stringify(result, null, 2) + '\n');
-    renameSync(file, join(directory, 'stack.json'));
+    writeFileSync(file, JSON.stringify(data, null, 2) + '\n');
+    renameSync(file, join(directory, filename));
   } finally {
     try { unlinkSync(file); } catch (error) { if (error.code !== 'ENOENT') throw error; }
     rmdirSync(draft);
   }
+}
+
+function writeSnapshot(root, result) {
+  writeJsonFile(join(root, '.agent'), 'stack.json', result);
+}
+
+function parsePorcelainZ(raw) {
+  const tokens = raw.split('\0');
+  const dirty = [];
+  for (let i = 0; i < tokens.length; i++) {
+    const token = tokens[i];
+    if (!token) continue;
+    const status = token.slice(0, 2);
+    const path = token.slice(3);
+    if (!path) continue;
+    let origPath = null;
+    if ((status[0] === 'R' || status[0] === 'C') && i + 1 < tokens.length) {
+      origPath = tokens[++i];
+    }
+    if (path === '.agent' || path === '.agent/' || path.startsWith('.agent/')) continue;
+    dirty.push({ status, path, origPath });
+  }
+  return dirty;
+}
+
+function computeFingerprint(root, repository, scopes, files, knownMarker, checkTools) {
+  const hash = createHash('sha256');
+  hash.update(JSON.stringify({ scopes, checkTools: Boolean(checkTools) }));
+  if (repository) {
+    try {
+      hash.update(git(['rev-parse', '--verify', 'HEAD'], root));
+    } catch {
+      hash.update('no-head');
+    }
+    const dirty = parsePorcelainZ(git(['status', '--porcelain', '-z'], root));
+    const dirtyPaths = [...new Set(dirty.map(entry => entry.path))];
+    if (dirtyPaths.length) {
+      try {
+        hash.update(git(['ls-files', '--stage', '-z', '--', ...dirtyPaths.map(file => `:(literal)${file}`)], root));
+      } catch {
+        hash.update('no-stage');
+      }
+    }
+    for (const entry of dirty) {
+      hash.update(`${entry.status}:${entry.path}:${entry.origPath ?? ''}\0`);
+      try {
+        const abs = resolve(root, entry.path);
+        if (lstatSync(abs).isFile()) hash.update(readFileSync(abs));
+      } catch {
+        hash.update('missing\0');
+      }
+    }
+  }
+  for (const file of [...files].sort()) {
+    hash.update(file + '\0');
+    if (knownMarker(file)) {
+      try {
+        const abs = resolve(root, file);
+        if (lstatSync(abs).isFile()) hash.update(readFileSync(abs));
+      } catch {
+        hash.update('missing\0');
+      }
+    }
+  }
+  return hash.digest('hex');
+}
+
+function readStackCache(root, scopeKey, fingerprint) {
+  const cachePath = join(root, '.agent', 'cache', 'stack-cache.json');
+  if (!existsSync(cachePath)) return null;
+  try {
+    const cache = JSON.parse(readFileSync(cachePath, 'utf8'));
+    const entry = cache?.version === 1 ? cache.entries?.[scopeKey] : null;
+    if (entry && entry.fingerprint === fingerprint && entry.result) return entry.result;
+  } catch {
+    return null;
+  }
+  return null;
+}
+
+function writeStackCache(root, scopeKey, fingerprint, result) {
+  const cacheDir = join(root, '.agent', 'cache');
+  const cachePath = join(cacheDir, 'stack-cache.json');
+  let cache = { version: 1, entries: {} };
+  if (existsSync(cachePath)) {
+    try {
+      const parsed = JSON.parse(readFileSync(cachePath, 'utf8'));
+      if (parsed?.version === 1 && parsed.entries) cache = parsed;
+    } catch {
+      cache = { version: 1, entries: {} };
+    }
+  }
+  cache.entries[scopeKey] = { fingerprint, result };
+  writeJsonFile(cacheDir, 'stack-cache.json', cache);
 }
 
 function main() {
@@ -245,11 +369,27 @@ function main() {
     || /(?:^|\/)\.(?:justfile|gitlab-ci\.ya?ml|mcp\.json)$/.test(file)
     || scopes.some(scope => /(?:^|\/)(?:fixtures|__fixtures__)(?:\/|$)/.test(scope) && inScope(file, scope));
   const files = new Set([...tracked, ...untracked].filter(included));
-  const marker = /(?:^|\/)(?:AGENTS\.md|go\.mod|Cargo\.toml|pyproject\.toml|pom\.xml|build\.gradle(?:\.kts)?|[^/]+\.csproj|composer\.json|mix\.exs|package\.json|GNUmakefile|[Mm]akefile|\.?[Jj]ustfile|Taskfile\.ya?ml|schema\.prisma|sqlc\.ya?ml|tailwind\.config\.[\w]+|tokens\.css|(?:docker-)?compose(?:[.-][\w-]+)?\.ya?ml)$/;
+  const marker = /(?:^|\/)(?:AGENTS\.md|go\.mod|Cargo\.toml|pyproject\.toml|requirements(?:-[\w-]+)?\.txt|pom\.xml|build\.gradle(?:\.kts)?|[^/]+\.csproj|composer\.json|mix\.exs|package\.json|GNUmakefile|[Mm]akefile|\.?[Jj]ustfile|Taskfile\.ya?ml|schema\.prisma|sqlc\.ya?ml|tailwind\.config\.[\w]+|tokens\.css|(?:docker-)?compose(?:[.-][\w-]+)?\.ya?ml)$/;
+  const isKnownMarker = file => marker.test(file) || extraMarkers.test(file) || /^\.github\/workflows\/[^/]+\.ya?ml$/.test(file) || /(?:^|\/)[^/]+\.tf$/i.test(file);
+  const scopeKey = JSON.stringify({ scopes, checkTools: Boolean(values['check-tools']) });
+  const cacheKey = computeFingerprint(root, repository, scopes, files, isKnownMarker, values['check-tools']);
+  const cachedResult = readStackCache(root, scopeKey, cacheKey);
+  if (cachedResult) {
+    if (values.write) writeSnapshot(root, cachedResult);
+    if (values.json) console.log(JSON.stringify(cachedResult, null, 2));
+    else {
+      const summarize = items => items.slice(0, 4).join(', ') + (items.length > 4 ? ` (+${items.length - 4})` : '');
+      const checks = cachedResult.modules.filter(module => module.checks.length).map(module => `${JSON.stringify(module.path)}: ${module.checks[0]}`);
+      const stackSummary = [...new Set(cachedResult.modules.flatMap(module => Object.keys(module.stacks))), ...cachedResult.layers];
+      console.log(`Стек: ${summarize(stackSummary) || 'не определён'}\nКлючи: ${summarize(cachedResult.keys) || '—'}\nПо diff: ${summarize(cachedResult.concerns) || '—'}\nПроверки: ${summarize(checks) || 'не найдены'}\nПодробнее: ${values.write ? '.agent/stack.json' : '--json'}`);
+    }
+    return;
+  }
+
   const modules = new Map();
   const touches = file => !scopes.length || scopes.some(scope => inScope(file, scope));
   for (const file of [...files].sort()) {
-    const known = marker.test(file) || extraMarkers.test(file) || /^\.github\/workflows\/[^/]+\.ya?ml$/.test(file);
+    const known = isKnownMarker(file);
     if (!known && !/(?:^|\/)(?:k8s|kube|kubernetes|manifests)\/.*\.ya?ml$/.test(file)) continue;
     const path = file.startsWith('.github/workflows/') ? '.' : posix.dirname(file);
     if (scopes.length && !scopes.some(scope => inScope(path, scope) || inScope(scope, path))) continue;
@@ -270,18 +410,23 @@ function main() {
   const changedPaths = new Set();
   const changedKeys = new Set();
   const dependencyChanges = [];
-  const inspectChange = (file, lines) => {
-    if (!touches(file) || !included(file)) return;
+  const inspectPath = file => {
     changedPaths.add(file);
     if (ui.test(file)) concerns.add('ui');
-    if (data.test(file) || lines.some(line => /\b(?:SELECT|INSERT INTO|UPDATE\s+\w+\s+SET|ALTER TABLE|DELETE FROM)\b/.test(line))) concerns.add('data');
-    if (source.test(file) && !/\.(?:css|scss|html)$/.test(file)
-        && (security.test(file) || lines.some(line => security.test(line.replace(/--(?:space|color)-[\w-]+/g, ''))))) concerns.add('security');
-    if (lines.some(line => concurrency.test(line))) concerns.add('concurrency');
+    if (data.test(file)) concerns.add('data');
+    if (!source.test(file)) return null;
+    if (/\.(?:css|scss|html)$/.test(file)) return 'markup';
+    if (security.test(file)) concerns.add('security');
+    return jsSource.test(file) ? 'js' : 'source';
+  };
+  const inspectLines = (lines, kind) => {
     for (const line of lines) {
+      if (!concerns.has('data') && /\b(?:SELECT|INSERT INTO|UPDATE\s+\w+\s+SET|ALTER TABLE|DELETE FROM)\b/.test(line)) concerns.add('data');
+      if (!concerns.has('security') && kind !== 'markup' && security.test(line.replace(/--(?:space|color)-[\w-]+/g, ''))) concerns.add('security');
+      if (!concerns.has('concurrency') && concurrency.test(line)) concerns.add('concurrency');
       if (/\bgetContext\s*\(\s*['"]2d['"]/.test(line)) changedKeys.add('graphics:canvas');
       if (/\bgetContext\s*\(\s*['"](?:webgl2?|experimental-webgl)['"]/.test(line)) changedKeys.add('graphics:webgl');
-      if (!jsSource.test(file)) continue;
+      if (kind !== 'js') continue;
       for (const name of importedPackages(line)) {
         const key = nodeKey(name);
         if (key) changedKeys.add(key);
@@ -290,21 +435,27 @@ function main() {
   };
   if (repository) {
     for (const args of [[], ['--cached']]) {
-      const base = ['diff', ...args, '--no-renames', '--no-ext-diff', '--no-textconv'];
+      const base = ['diff', ...args, '--no-renames', '--no-ext-diff', '--no-textconv', '--no-color', '--no-relative',
+        '--submodule=short', '--output-indicator-new=+', '--output-indicator-old=-'];
       const pathspec = scopes.includes('.') ? [] : scopes.map(scope => `:(literal)${scope}`);
       const changed = git([...base, '--name-only', '-z', '--', ...pathspec], root).split('\0').filter(Boolean);
+      const groups = new Map();
       for (const file of changed) {
         if (!touches(file) || !included(file)) continue;
-        const lines = source.test(file)
-          ? git([...base, '--unified=0', '--', `:(literal)${file}`], root).split('\n')
-            .filter(line => /^[+-](?!\+\+ |-- )/.test(line)).map(line => line.slice(1))
-          : [];
-        inspectChange(file, lines);
+        const kind = inspectPath(file);
+        if (!kind) continue;
+        if (!groups.has(kind)) groups.set(kind, []);
+        groups.get(kind).push(file);
+      }
+      for (const [kind, paths] of groups) {
+        scanDiff(base, paths, root, lines => inspectLines(lines, kind));
       }
     }
   }
   for (const file of untracked) {
-    if (touches(file) && included(file)) inspectChange(file, source.test(file) ? read(root, file).split('\n') : []);
+    if (!touches(file) || !included(file)) continue;
+    const kind = inspectPath(file);
+    if (kind) inspectLines(read(root, file).split('\n'), kind);
   }
   for (const file of [...changedPaths].sort()) {
     if (!/(?:^|\/)(?:package|composer)\.json$/.test(file)) continue;
@@ -361,7 +512,7 @@ function main() {
   };
   if (values['check-tools']) {
     const paths = (process.env.PATH ?? '').split(delimiter).filter(Boolean);
-    result.cli = ['git', 'node', 'go', 'python3', 'cargo', 'docker', 'kubectl', 'codex', 'claude'].filter(name =>
+    result.cli = ['git', 'node', 'go', 'python3', 'cargo', 'docker', 'kubectl', 'codex', 'claude', 'gemini', 'cursor', 'opencode'].filter(name =>
       paths.some(path => {
         const command = join(path, process.platform === 'win32' ? name + '.exe' : name);
         try {
@@ -370,7 +521,12 @@ function main() {
         } catch { return false; }
       }));
   }
-  if (values.write) writeSnapshot(root, result);
+  if (values.write) {
+    writeSnapshot(root, result);
+    writeStackCache(root, scopeKey, cacheKey, result);
+  } else if (existsSync(join(root, '.agent', 'cache', 'stack-cache.json'))) {
+    writeStackCache(root, scopeKey, cacheKey, result);
+  }
   if (values.json) console.log(JSON.stringify(result, null, 2));
   else {
     const summarize = items => items.slice(0, 4).join(', ') + (items.length > 4 ? ` (+${items.length - 4})` : '');

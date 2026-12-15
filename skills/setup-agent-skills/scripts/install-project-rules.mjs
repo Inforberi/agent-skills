@@ -2,14 +2,36 @@ import {
   accessSync, chmodSync, closeSync, constants, lstatSync, mkdirSync, openSync,
   readFileSync, renameSync, rmdirSync, unlinkSync, writeFileSync,
 } from 'node:fs';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
+import { parseArgs } from 'node:util';
 
 const start = '<!-- Inforberi/agent-skills:start -->';
 const end = '<!-- Inforberi/agent-skills:end -->';
 const lock = '.agent-skills-install.lock';
 const manual = 'Install manually using skills/setup-agent-skills/SKILL.md in the source revision.';
+const clientsPath = new URL('../assets/clients.json', import.meta.url);
+const cursorFrontmatter = '---\ndescription: Agent Skills project rules\nalwaysApply: true\n---\n\n';
+
+function loadClients() {
+  const data = JSON.parse(readFileSync(clientsPath, 'utf8'));
+  return new Map(data.clients.map(client => [client.id, client]));
+}
+
+function assertNoSymlinkParents(filePath) {
+  const parts = filePath.split('/').slice(0, -1);
+  let current = '';
+  for (const part of parts) {
+    if (!part || part === '.') continue;
+    current = current ? `${current}/${part}` : part;
+    const stat = lstatSync(current, { throwIfNoEntry: false });
+    if (stat && !stat.isDirectory()) {
+      throw new Error(`${filePath}: parent "${current}" must be a regular directory without symbolic links. ${manual}`);
+    }
+  }
+}
 
 function readProjectFile(path) {
+  assertNoSymlinkParents(path);
   const stat = lstatSync(path, { throwIfNoEntry: false });
   if (!stat) return { path, text: '' };
   if (!stat.isFile() || stat.nlink !== 1) {
@@ -51,7 +73,7 @@ function markdownLines(text) {
   return { lines, openFence: Boolean(fence) };
 }
 
-function updateRules(text, rules) {
+function updateRules(text, rules, fileLabel = 'AGENTS.md') {
   const starts = [];
   const ends = [];
   const { lines, openFence } = markdownLines(text);
@@ -59,7 +81,7 @@ function updateRules(text, rules) {
     if (/^[ \t]*<!--[ \t]*Inforberi\/agent-skills\b/i.test(line)) {
       if (line === start) starts.push(offset);
       else if (line === end) ends.push(offset);
-      else throw new Error('AGENTS.md: malformed agent-skills block marker');
+      else throw new Error(`${fileLabel}: malformed agent-skills block marker`);
     }
   }
   const newline = starts.length === 1
@@ -67,30 +89,39 @@ function updateRules(text, rules) {
     : newlineOf(text);
   const block = [start, rules.replace(/\r?\n/g, newline), end].join(newline);
   if (!starts.length && !ends.length) {
-    if (openFence) throw new Error(`AGENTS.md: close the unfinished Markdown fence before adding project rules. ${manual}`);
+    if (openFence) throw new Error(`${fileLabel}: close the unfinished Markdown fence before adding project rules. ${manual}`);
     return append(text, block, newline);
   }
   if (starts.length !== 1 || ends.length !== 1 || starts[0] >= ends[0]) {
-    throw new Error('AGENTS.md: expected one ordered pair of agent-skills block markers');
+    throw new Error(`${fileLabel}: expected one ordered pair of agent-skills block markers`);
   }
   return text.slice(0, starts[0]) + block + text.slice(ends[0] + end.length);
 }
 
-function updateClaude(claude, agents) {
+function updateAtImport(targetName, existing, agents) {
   // Conservatively leave import graphs for manual review instead of opening user-selected paths.
   if (/(?:^|[\s\x60("'\[>])@[^\s@"'`]/m.test(agents)) {
     throw new Error(`AGENTS.md: contains a possible @path import. Review the import chain before importing AGENTS.md to avoid a cycle. ${manual}`);
   }
-  const { lines, openFence } = markdownLines(claude);
+  const { lines, openFence } = markdownLines(existing);
   const imports = lines.map(({ line }) => line).join('\n');
   const simpleImports = [...imports.matchAll(/^@(?:\.\/)?AGENTS\.md[ \t]*$/gm)];
   const mentions = [...imports.matchAll(/(?:^|[\s("'>\[])@(?:[^\s@"'`]|\\ )*?AGENTS\.md\b/gim)];
-  if (simpleImports.length === 1 && mentions.length === 1) return claude;
-  if (openFence) throw new Error(`CLAUDE.md: close the unfinished Markdown fence before adding an import. ${manual}`);
+  if (simpleImports.length === 1 && mentions.length === 1) return existing;
+  if (openFence) throw new Error(`${targetName}: close the unfinished Markdown fence before adding an import. ${manual}`);
   if (mentions.length) {
-    throw new Error(`CLAUDE.md: review the existing AGENTS.md import before adding another. ${manual}`);
+    throw new Error(`${targetName}: review the existing AGENTS.md import before adding another. ${manual}`);
   }
-  return append(claude, '@AGENTS.md', newlineOf(claude));
+  return append(existing, '@AGENTS.md', newlineOf(existing));
+}
+
+function updateCursorRule(existing, rules, fileLabel) {
+  const base = existing || cursorFrontmatter;
+  return updateRules(base, rules, fileLabel);
+}
+
+function safeTempName(filePath, suffix) {
+  return filePath.replaceAll('/', '__') + suffix;
 }
 
 function stagedFile(path, text, stat, created) {
@@ -128,16 +159,20 @@ function applyChanges(files, created) {
     for (const file of files) {
       if (file.next === file.text) continue;
       if (file.stat) accessSync(file.path, constants.W_OK);
-      file.temp = join(lock, file.path + '.new');
+      file.temp = join(lock, safeTempName(file.path, '.new'));
       stagedFile(file.temp, file.next, file.stat, created);
       if (file.stat) {
-        file.backup = join(lock, file.path + '.original');
+        file.backup = join(lock, safeTempName(file.path, '.original'));
         stagedFile(file.backup, file.text, file.stat, created);
       }
     }
     for (const file of files) {
       if (!file.temp) continue;
       assertUnchanged(file);
+      const parent = dirname(file.path);
+      if (parent !== '.') {
+        mkdirSync(parent, { recursive: true });
+      }
       renameSync(file.temp, file.path);
       created.delete(file.temp);
       applied.push(file);
@@ -166,11 +201,40 @@ function applyChanges(files, created) {
   }
 }
 
-try {
-  const args = process.argv.slice(2);
-  if (args.length && (args.length !== 1 || args[0] !== '--claude-import')) {
-    throw new Error('Usage: node install-project-rules.mjs [--claude-import] (from the project root)');
+function resolveClients(rawArgs, registry) {
+  let values;
+  let positionals;
+  try {
+    ({ values, positionals } = parseArgs({
+      args: rawArgs,
+      allowPositionals: true,
+      options: {
+        'claude-import': { type: 'boolean' },
+        client: { type: 'string', multiple: true },
+      },
+    }));
+  } catch {
+    throw new Error('Usage: node install-project-rules.mjs [--claude-import] [--client <id>...] (from the project root)');
   }
+  if (positionals.length) {
+    throw new Error('Usage: node install-project-rules.mjs [--claude-import] [--client <id>...] (from the project root)');
+  }
+  const requested = new Set(values.client ?? []);
+  if (values['claude-import']) requested.add('claude-code');
+  for (const id of requested) {
+    if (!registry.has(id)) {
+      throw new Error(`Unknown client "${id}". Known: ${[...registry.keys()].join(', ')}`);
+    }
+  }
+  return {
+    clients: [...requested],
+    legacyClaudeOnly: Boolean(values['claude-import']) && !values.client?.length,
+  };
+}
+
+try {
+  const registry = loadClients();
+  const { clients, legacyClaudeOnly } = resolveClients(process.argv.slice(2), registry);
   const rules = readFileSync(new URL('../references/project-rules.md', import.meta.url), 'utf8').trimEnd();
   try {
     mkdirSync(lock, { mode: 0o700 });
@@ -180,15 +244,36 @@ try {
   }
 
   const created = new Set();
+  const touched = [];
   try {
     const agents = readProjectFile('AGENTS.md');
-    agents.next = updateRules(agents.text, rules);
+    agents.next = updateRules(agents.text, rules, 'AGENTS.md');
     const files = [agents];
-    if (args.length) {
-      const claude = readProjectFile('CLAUDE.md');
-      claude.next = updateClaude(claude.text, agents.next);
-      files.push(claude);
+    const seenPaths = new Set(['AGENTS.md']);
+
+    for (const id of clients) {
+      const client = registry.get(id);
+      if (client.importMode === 'at-import' && client.instructionsFile && !seenPaths.has(client.instructionsFile)) {
+        const target = readProjectFile(client.instructionsFile);
+        target.next = updateAtImport(client.instructionsFile, target.text, agents.next);
+        files.push(target);
+        seenPaths.add(client.instructionsFile);
+        touched.push(client.instructionsFile);
+      } else if (client.importMode === 'mdc' && client.cursorRuleFile && !seenPaths.has(client.cursorRuleFile)) {
+        const target = readProjectFile(client.cursorRuleFile);
+        target.next = updateCursorRule(target.text, rules, client.cursorRuleFile);
+        files.push(target);
+        seenPaths.add(client.cursorRuleFile);
+        touched.push(client.cursorRuleFile);
+      } else if (client.importMode === 'managed-copy' && client.secondaryInstructionsFile && !seenPaths.has(client.secondaryInstructionsFile)) {
+        const target = readProjectFile(client.secondaryInstructionsFile);
+        target.next = updateRules(target.text, rules, client.secondaryInstructionsFile);
+        files.push(target);
+        seenPaths.add(client.secondaryInstructionsFile);
+        touched.push(client.secondaryInstructionsFile);
+      }
     }
+
     applyChanges(files, created);
     for (const file of files) warnLegacyRules(file);
   } finally {
@@ -199,7 +284,13 @@ try {
       if (error.code !== 'ENOTEMPTY') throw error;
     }
   }
-  console.log(args.length ? 'Verified AGENTS.md and CLAUDE.md import' : 'Verified AGENTS.md');
+  if (legacyClaudeOnly) {
+    console.log('Verified AGENTS.md and CLAUDE.md import');
+  } else if (touched.length) {
+    console.log(`Verified AGENTS.md and ${touched.join(', ')}`);
+  } else {
+    console.log('Verified AGENTS.md');
+  }
 } catch (error) {
   console.error(error.message);
   process.exitCode = 1;

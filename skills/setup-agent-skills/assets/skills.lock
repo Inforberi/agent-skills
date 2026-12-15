@@ -3,6 +3,8 @@
   "skills": [
     {"name":"setup-agent-skills","source":"bundle","revision":"bundle","license":"LicenseRef-Repository","maxTokens":700,"keys":[]},
     {"name":"deliver-feature","source":"bundle","revision":"bundle","license":"LicenseRef-Repository","maxTokens":700,"keys":[]},
+    {"name":"execute-task","source":"bundle","revision":"bundle","license":"LicenseRef-Repository","maxTokens":300,"keys":["task:execute"]},
+    {"name":"scout","source":"bundle","revision":"bundle","license":"LicenseRef-Repository","maxTokens":200,"keys":["task:scout"]},
     {"name":"ponytail","source":"bundle","revision":"bundle","license":"MIT","maxTokens":777,"keys":[]},
     {"name":"go-backend","source":"bundle","revision":"bundle","license":"LicenseRef-Repository","maxTokens":700,"keys":["lang:go"]},
     {"name":"postgresql","source":"bundle","revision":"bundle","license":"LicenseRef-Repository","maxTokens":700,"keys":["db:postgresql"]},

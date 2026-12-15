@@ -239,7 +239,18 @@ function main() {
       if (error.code === 'ENOENT' && !positionals.length) continue;
       throw error;
     }
-    check(file, source, design, (at, message) => errors.add(`${file}:${source.slice(0, at).split('\n').length}: ${message}`));
+    let newlines;
+    check(file, source, design, (at, message) => {
+      newlines ??= Array.from(source.matchAll(/\n/g), match => match.index);
+      let first = 0;
+      let last = newlines.length;
+      while (first < last) {
+        const middle = Math.floor((first + last) / 2);
+        if (newlines[middle] < at) first = middle + 1;
+        else last = middle;
+      }
+      errors.add(`${file}:${first + 1}: ${message}`);
+    });
   }
   if (errors.size) {
     console.error([...errors].join('\n'));

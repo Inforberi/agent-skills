@@ -8,6 +8,14 @@
         ]
       }
     ],
+    "PreToolUse": [
+      {
+        "matcher": "^Read$",
+        "hooks": [
+          {"type":"command","command":"node \"/absolute/path/to/setup-agent-skills/scripts/project-hook.mjs\" before-read","timeout":10}
+        ]
+      }
+    ],
     "PostToolUse": [
       {
         "matcher": "^(Edit|Write|MultiEdit)$",
