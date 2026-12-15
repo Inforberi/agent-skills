@@ -42,6 +42,8 @@ SCENARIOS = {
                                     "skills/deliver-feature/references/handoff.md", "skills/execute-task/SKILL.md"]),
     "scout-search": (1750, [CORE, "skills/deliver-feature/SKILL.md",
                             "skills/deliver-feature/references/handoff.md", "skills/scout/SKILL.md"]),
+    "reviewer-audit": (1750, [CORE, "skills/deliver-feature/SKILL.md",
+                              "skills/deliver-feature/references/handoff.md", "skills/code-review/SKILL.md"]),
 }
 EXTERNAL_ROUTES = {"design-to-code": (11600, ("unslop",))}
 

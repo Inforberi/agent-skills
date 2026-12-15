@@ -2,7 +2,7 @@
   "hooks": {
     "SessionStart": [
       {
-        "matcher": "^startup$",
+        "matcher": "^(startup|compact)$",
         "hooks": [
           {"type":"command","command":"node \"/absolute/path/to/setup-agent-skills/scripts/project-hook.mjs\" session","timeout":30}
         ]
@@ -20,6 +20,13 @@
       {
         "hooks": [
           {"type":"command","command":"node \"/absolute/path/to/setup-agent-skills/scripts/project-hook.mjs\" pre-compact","timeout":10}
+        ]
+      }
+    ],
+    "PostCompact": [
+      {
+        "hooks": [
+          {"type":"command","command":"node \"/absolute/path/to/setup-agent-skills/scripts/project-hook.mjs\" post-compact","timeout":10}
         ]
       }
     ],

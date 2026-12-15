@@ -7,7 +7,8 @@ import { fileURLToPath } from 'node:url';
 const [action, ...args] = process.argv.slice(2);
 const expectedPhase = action === 'session' ? 'session'
   : action === 'before-read' ? 'before'
-  : action === 'pre-compact' ? 'compact'
+  : action === 'pre-compact' ? 'pre-compact'
+  : action === 'post-compact' ? 'post-compact'
   : 'after';
 const commandOptions = { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 20_000, maxBuffer: 1024 * 1024 };
 
@@ -27,13 +28,18 @@ function projectDir(cwd) {
 function phaseOf(eventName) {
   if (eventName === 'SessionStart') return 'session';
   if (eventName === 'PreToolUse' || eventName === 'BeforeTool') return 'before';
-  if (eventName === 'PreCompact' || eventName === 'BeforeCompact') return 'compact';
+  if (eventName === 'PreCompact' || eventName === 'BeforeCompact') return 'pre-compact';
+  if (eventName === 'PostCompact' || eventName === 'AfterCompact') return 'post-compact';
   if (eventName === 'PostToolUse' || eventName === 'AfterTool') return 'after';
   return null;
 }
 
 function ledgerPath(root) {
   return join(root, '.agent', 'read-ledger.json');
+}
+
+function compactSnapshotPath(root) {
+  return join(root, '.agent', 'compact-snapshot.json');
 }
 
 function writeJsonAtomic(dir, filename, data) {
@@ -47,6 +53,51 @@ function writeJsonAtomic(dir, filename, data) {
     try { unlinkSync(tmp); } catch (error) { if (error.code !== 'ENOENT') throw error; }
     rmdirSync(draft);
   }
+}
+
+function captureGitSnapshot(root) {
+  const branchRes = spawnSync('git', ['branch', '--show-current'], { ...commandOptions, cwd: root });
+  const branch = branchRes.status === 0 ? branchRes.stdout.trim() : '';
+  const statusRes = spawnSync('git', ['status', '--short'], { ...commandOptions, cwd: root });
+  const dirtyFiles = statusRes.status === 0
+    ? statusRes.stdout
+        .split(/\r?\n/)
+        .map(line => line.trimEnd())
+        .filter(line => line && !/^[A-Z? ]{2}\s+\.agent(?:\/|$)/.test(line))
+        .slice(0, 20)
+    : [];
+  return { branch, dirtyFiles };
+}
+
+function readActiveTaskState(root, currentBranch) {
+  const stateFile = join(root, '.agent', 'task-state.md');
+  if (!existsSync(stateFile)) return null;
+  let stat;
+  try {
+    stat = lstatSync(stateFile);
+  } catch {
+    return null;
+  }
+  if (!stat.isFile()) return null;
+  const raw = readFileSync(stateFile, 'utf8');
+  if (/^STATUS:\s*done\b/im.test(raw)) {
+    try { unlinkSync(stateFile); } catch (error) { if (error.code !== 'ENOENT') throw error; }
+    return null;
+  }
+  const branchMatch = /^BRANCH:\s*(\S+)/im.exec(raw);
+  if (branchMatch && currentBranch && branchMatch[1] !== currentBranch) {
+    return null;
+  }
+  const trimmed = raw.trim().split(/\r?\n/).slice(0, 25).join('\n').slice(0, 1200);
+  return trimmed || null;
+}
+
+function formatRecoverySummary(snapshot, taskState) {
+  const parts = [];
+  if (snapshot.branch) parts.push(`Ветка: ${snapshot.branch}`);
+  if (snapshot.dirtyFiles.length) parts.push(`Изменения в рабочей копии:\n${snapshot.dirtyFiles.join('\n')}`);
+  if (taskState) parts.push(`Состояние задачи (.agent/task-state.md):\n${taskState}`);
+  return parts.join('\n');
 }
 
 function requestedRange(toolInput) {
@@ -110,8 +161,8 @@ function handleBeforeRead(root, cwd, input) {
 }
 
 function main() {
-  if (!['session', 'before-read', 'pre-compact', 'after-edit', 'after-file-edit'].includes(action)) {
-    throw new Error('Expected session, before-read, pre-compact, after-edit or after-file-edit');
+  if (!['session', 'before-read', 'pre-compact', 'post-compact', 'after-edit', 'after-file-edit'].includes(action)) {
+    throw new Error('Expected session, before-read, pre-compact, post-compact, after-edit or after-file-edit');
   }
   const input = JSON.parse(readFileSync(0, 'utf8'));
   if (phaseOf(input.hook_event_name) !== expectedPhase) return;
@@ -119,27 +170,60 @@ function main() {
   if (expectedPhase === 'after' && !editTools.has(input.tool_name)) return;
 
   const root = projectDir(input.cwd ?? process.cwd());
-  const scope = ['session', 'before-read', 'pre-compact'].includes(action) ? args[0] : args[1];
+  const scope = ['session', 'before-read', 'pre-compact', 'post-compact'].includes(action) ? args[0] : args[1];
   const cwd = realpathSync(resolve(root, scope ?? '.'));
   const scoped = relative(root, cwd);
   if (isAbsolute(scoped) || scoped === '..' || scoped.startsWith('..' + sep)) throw new Error('Hook scope must be inside the project');
 
   if (action === 'session') {
     try { unlinkSync(ledgerPath(root)); } catch (error) { if (error.code !== 'ENOENT') throw error; }
+    const snapshot = captureGitSnapshot(root);
+    const taskState = readActiveTaskState(root, snapshot.branch);
     const detector = fileURLToPath(new URL('./detect-stack.mjs', import.meta.url));
     const result = spawnSync(process.execPath, [detector, '--write', cwd], { ...commandOptions, cwd: root });
     if (result.status !== 0) throw new Error(result.error?.message ?? result.stderr.trim());
-    context(input.hook_event_name, result.stdout.trimEnd().slice(0, 1600));
+    let summary = result.stdout.trimEnd().slice(0, 1200);
+    if (input.source === 'compact') {
+      const recovery = formatRecoverySummary(snapshot, taskState);
+      if (recovery) summary += `\nВосстановление после сжатия:\n${recovery}`;
+    } else {
+      try { unlinkSync(compactSnapshotPath(root)); } catch (error) { if (error.code !== 'ENOENT') throw error; }
+    }
+    context(input.hook_event_name, summary.slice(0, 2400));
     return;
   }
 
   if (action === 'pre-compact') {
     try { unlinkSync(ledgerPath(root)); } catch (error) { if (error.code !== 'ENOENT') throw error; }
-    const stateFile = join(root, '.agent', 'task-state.md');
-    const message = existsSync(stateFile)
-      ? 'Журнал чтений сброшен перед сжатием контекста. После сжатия прочитай .agent/task-state.md для восстановления цели, решений и следующего шага.'
-      : 'Журнал чтений сброшен перед сжатием контекста; после сжатия допустимо повторное чтение нужных диапазонов.';
-    context(input.hook_event_name, message);
+    const snapshot = captureGitSnapshot(root);
+    const taskState = readActiveTaskState(root, snapshot.branch);
+    writeJsonAtomic(join(root, '.agent'), 'compact-snapshot.json', snapshot);
+    const recovery = formatRecoverySummary(snapshot, taskState);
+    const header = taskState
+      ? 'Журнал чтений сброшен перед сжатием контекста. Сохранено состояние из .agent/task-state.md и снимок git.'
+      : 'Журнал чтений сброшен перед сжатием контекста; сохранён автоматический снимок рабочей копии.';
+    context(input.hook_event_name, recovery ? `${header}\n${recovery}` : header);
+    return;
+  }
+
+  if (action === 'post-compact') {
+    let snapshot = captureGitSnapshot(root);
+    if (!snapshot.branch && !snapshot.dirtyFiles.length && existsSync(compactSnapshotPath(root))) {
+      try {
+        const saved = JSON.parse(readFileSync(compactSnapshotPath(root), 'utf8'));
+        if (saved && Array.isArray(saved.dirtyFiles)) snapshot = saved;
+      } catch {
+        // ignore corrupt snapshot
+      }
+    }
+    const taskState = readActiveTaskState(root, snapshot.branch);
+    const recovery = formatRecoverySummary(snapshot, taskState);
+    context(
+      input.hook_event_name,
+      recovery
+        ? `Восстановление после сжатия контекста:\n${recovery}`
+        : 'Восстановление после сжатия контекста: рабочая копия чиста, допустимо повторное чтение нужных диапазонов.'
+    );
     return;
   }
 

@@ -217,13 +217,39 @@ test('project-hook before-read warns on duplicate unchanged reads and resets on 
   // PreCompact clears read-ledger and reminds about .agent/task-state.md when present
   repo.run('project-hook', ['before-read'], { input: readEvent({ start_line: 1, end_line: 10 }) });
   assert.equal(existsSync(join(repo.dir, '.agent', 'read-ledger.json')), true);
-  repo.put('.agent/task-state.md', '# Task State\n- Goal: test\n');
+  execFileSync('git', ['checkout', '-qb', 'feat-a'], { cwd: repo.dir });
+  repo.put('.agent/task-state.md', 'BRANCH: feat-a\nSTATUS: in_progress\n- Goal: test\n');
   const compact = repo.run('project-hook', ['pre-compact'], {
     input: JSON.stringify({ cwd: repo.dir, hook_event_name: 'PreCompact' }),
   });
   assert.equal(compact.status, 0, compact.stderr);
   assert.equal(existsSync(join(repo.dir, '.agent', 'read-ledger.json')), false);
+  assert.equal(existsSync(join(repo.dir, '.agent', 'compact-snapshot.json')), true);
   assert.match(JSON.parse(compact.stdout).hookSpecificOutput.additionalContext, /\.agent\/task-state\.md/);
+
+  // PostCompact restores task-state on matching branch, and hides it on another branch
+  const postMatch = repo.run('project-hook', ['post-compact'], {
+    input: JSON.stringify({ cwd: repo.dir, hook_event_name: 'PostCompact' }),
+  });
+  assert.equal(postMatch.status, 0, postMatch.stderr);
+  assert.match(JSON.parse(postMatch.stdout).hookSpecificOutput.additionalContext, /Goal: test/);
+
+  repo.put('.agent/task-state.md', 'BRANCH: other-branch\nSTATUS: in_progress\n- Goal: secret-other\n');
+  const postOther = repo.run('project-hook', ['post-compact'], {
+    input: JSON.stringify({ cwd: repo.dir, hook_event_name: 'PostCompact' }),
+  });
+  assert.equal(postOther.status, 0, postOther.stderr);
+  assert.ok(!JSON.parse(postOther.stdout).hookSpecificOutput.additionalContext.includes('secret-other'));
+  assert.match(JSON.parse(postOther.stdout).hookSpecificOutput.additionalContext, /big\.js/);
+
+  // Completed task-state (STATUS: done) is automatically deleted
+  repo.put('.agent/task-state.md', 'BRANCH: feat-a\nSTATUS: done\n- Goal: finished\n');
+  const sessionCompact = repo.run('project-hook', ['session'], {
+    input: JSON.stringify({ cwd: repo.dir, hook_event_name: 'SessionStart', source: 'compact' }),
+  });
+  assert.equal(sessionCompact.status, 0, sessionCompact.stderr);
+  assert.equal(existsSync(join(repo.dir, '.agent', 'task-state.md')), false);
+  assert.ok(!JSON.parse(sessionCompact.stdout).hookSpecificOutput.additionalContext.includes('finished'));
 });
 
 test('detect-stack detects django/terraform, caches per scope without untracked churn, and invalidates on dirty source edits', t => {
@@ -271,7 +297,8 @@ test('skill-lock supports query routing, trusted find ranking, multi-client doct
   assert.equal(route.status, 0, route.stderr);
   const detail = JSON.parse(route.stdout);
   assert.ok(detail.inferredKeys.includes('task:build-from-design'));
-  assert.ok(detail.skills.length <= 3);
+  assert.deepEqual(detail.skills, ['build-from-design', 'unslop', 'go-backend', 'nextjs']);
+  assert.deepEqual(detail.deferredSkills, ['sveltekit']);
   assert.ok(detail.capWarning);
   assert.ok(detail.uncoveredKeys.includes('infra:terraform'));
   assert.ok(detail.suggestedFinds.some(f => f.key === 'infra:terraform' && f.query === 'terraform hcl'));
@@ -362,4 +389,16 @@ test('skill-lock prioritizes changed-key relevance, separates deferredSkills, re
   const mockupReview = JSON.parse(repo.run('skill-lock', ['route', '--detail', '--query', 'проведи ревью макета']).stdout);
   assert.ok(mockupReview.inferredKeys.includes('task:mockup'));
   assert.ok(mockupReview.skills.includes('unslop'));
+
+  // Required companion: build-from-design pulls unslop automatically in --detail without dropping it
+  const designBuild = JSON.parse(repo.run('skill-lock', ['route', '--detail', 'task:build-from-design', 'concern:ui']).stdout);
+  assert.deepEqual(designBuild.skills, ['product-ui', 'build-from-design', 'unslop']);
+  assert.deepEqual(designBuild.deferredSkills, []);
+  assert.equal(designBuild.capWarning, null);
+
+  // Bundled code-review routes cleanly for reviewer tasks
+  const reviewRoute = JSON.parse(repo.run('skill-lock', ['route', '--detail', '--query', 'проведи код-ревью PR']).stdout);
+  assert.ok(reviewRoute.inferredKeys.includes('task:review'));
+  assert.deepEqual(reviewRoute.skills, ['code-review']);
+  assert.deepEqual(reviewRoute.uncoveredKeys, []);
 });

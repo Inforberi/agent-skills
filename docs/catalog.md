@@ -7,7 +7,7 @@
 | Скиллы | Источник |
 | --- | --- |
 | `setup-agent-skills` | [Подбор и установка скиллов под клиент и стек](../skills/setup-agent-skills/SKILL.md). |
-| `deliver-feature`, `execute-task`, `scout`, `design-from-brief`, `build-from-design`, `design-system`, `product-ui` | Этот репозиторий. |
+| `deliver-feature`, `execute-task`, `scout`, `code-review`, `design-from-brief`, `build-from-design`, `design-system`, `product-ui` | Этот репозиторий. |
 | `ponytail` | [DietrichGebert/ponytail](https://github.com/DietrichGebert/ponytail/tree/96608e078b2d5ea607c5c3b8b5a54d1c1fba6846/skills/ponytail), версия 5.3.3, коммит `96608e078b2d5ea607c5c3b8b5a54d1c1fba6846`. Локальная адаптация уточняет поддерживаемость решения и регрессионные проверки по риску. [Лицензия MIT](../skills/ponytail/LICENSE) |
 
 Для переключателей режима и хуков см. [официальную установку Ponytail](https://github.com/DietrichGebert/ponytail/blob/main/INSTALL.md). Если плагин уже установлен, выбирайте его версию при работе в этом агенте.
@@ -20,7 +20,7 @@
 | `mobile-native` | Сенсорный ввод, прокрутка, viewport и клавиатура мобильного браузера. | Используйте установленный скилл, если он есть в агенте. |
 | `impeccable` | Точечная критика и полировка. Согласуйте его требования к контекстным документам с действующим дизайн-контрактом. | [pbakaus/impeccable](https://github.com/pbakaus/impeccable). |
 | `frontend-design` | Альтернатива для визуального направления и композиции нового экрана. Проверьте согласованность с системой проекта. | [anthropics/skills](https://github.com/anthropics/skills/tree/main/skills/frontend-design). |
-| `unslop` | Автоматически при переносе, визуальной правке или ревью макета. Playwright нужен для снимков живого сайта и видео. | [Дамир Соколовский, CC BY 4.0](https://github.com/heydamir/unslop/tree/620163eedb3529d9cd23a3994ed8d287d06f760d) · [Маршрут по макету](../skills/setup-agent-skills/references/mockup-review.md) |
+| `unslop` | Автоматически при переносе макета, редизайне или ревью макета/кадра. Playwright нужен для снимков живого сайта и видео. | [Дамир Соколовский, CC BY 4.0](https://github.com/heydamir/unslop/tree/620163eedb3529d9cd23a3994ed8d287d06f760d) · [Маршрут по макету](../skills/setup-agent-skills/references/mockup-review.md) |
 | `web-design-guidelines` | Целевое ревью доступности и реализации интерфейса. | [vercel-labs/agent-skills](https://github.com/vercel-labs/agent-skills/tree/main/skills/web-design-guidelines). |
 | `playwright-cli` | Интерактивные браузерные сценарии и скриншоты по разрешению пользователя, когда проверок проекта недостаточно. | [microsoft/playwright-cli](https://github.com/microsoft/playwright-cli#installation). Скиллу требуется соответствующая CLI. |
 | `openpencil-workflow` | Замеры кадра и сверка дизайна через локальный OpenPencil MCP. Подключайте для задач в OpenPencil. | [Профиль этого набора](../skills/openpencil-workflow/SKILL.md). Для справки по инструментам доступен [официальный скилл `open-pencil`](https://github.com/open-pencil/open-pencil/tree/master/skills/open-pencil). |

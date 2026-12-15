@@ -34,8 +34,8 @@ npx --yes skills@1.7.4 add "https://github.com/Inforberi/agent-skills.git#${REVI
 
 | Клиент (`--agent` / `--client`) | Файл инструкций | Каталог скиллов | Хуки |
 | --- | --- | --- | --- |
-| `codex` | `AGENTS.md` | `.agents/skills` | `.codex/hooks.json` (`SessionStart`, `PreToolUse`, `PostToolUse`) |
-| `claude-code` | `CLAUDE.md` (`@AGENTS.md`) + `AGENTS.md` | `.claude/skills` | `.claude/settings.json` (`SessionStart`, `PreToolUse`, `PostToolUse`) |
+| `codex` | `AGENTS.md` | `.agents/skills` | `.codex/hooks.json` (`SessionStart`, `PreToolUse`, `PreCompact`, `PostCompact`, `PostToolUse`) |
+| `claude-code` | `CLAUDE.md` (`@AGENTS.md`) + `AGENTS.md` | `.claude/skills` | `.claude/settings.json` (`SessionStart`, `PreToolUse`, `PreCompact`, `PostCompact`, `PostToolUse`) |
 | `gemini-cli` | `GEMINI.md` (`@AGENTS.md`) + `AGENTS.md` | `.gemini/skills` | `.gemini/settings.json` (`SessionStart`, `BeforeTool`, `AfterTool`) |
 | `antigravity` | `AGENTS.md` | `.agents/skills` | нет (ручной вызов скриптов) |
 | `cursor` | `.cursor/rules/agent-skills.mdc` + `AGENTS.md` | `.cursor/skills` | `.cursor/hooks.json` (`beforeReadFile`, `afterFileEdit`) |
@@ -66,8 +66,9 @@ npx --yes skills@1.7.4 add "https://github.com/Inforberi/agent-skills.git#${REVI
 | Настройка и процесс | [`setup-agent-skills`](skills/setup-agent-skills/SKILL.md) | Подключает набор к проекту, определяет клиент/стек, ставит и обновляет скиллы. |
 | Настройка и процесс | [`deliver-feature`](skills/deliver-feature/SKILL.md) | Ведёт сложные задачи, отладку неизвестных сбоев, делегирование и приёмку по diff. |
 | Настройка и процесс | [`ponytail`](skills/ponytail/SKILL.md) | Режим минимально достаточного изменения без лишних абстракций (MIT). |
-| Роли младших моделей | [`execute-task`](skills/execute-task/SKILL.md) | Строгий протокол для `executor`: читать только указанные диапазоны и отвечать в ≤ 10 строк. |
-| Роли младших моделей | [`scout`](skills/scout/SKILL.md) | Протокол поиска только на чтение: возвращает `path:start-end` без содержимого файлов. |
+| Роли субагентов | [`execute-task`](skills/execute-task/SKILL.md) | Строгий протокол для `executor`: читать только указанные диапазоны и отвечать в ≤ 10 строк. |
+| Роли субагентов | [`scout`](skills/scout/SKILL.md) | Протокол поиска только на чтение: возвращает `path:start-end` без содержимого файлов. |
+| Роли субагентов | [`code-review`](skills/code-review/SKILL.md) | Протокол для `reviewer`: независимая проверка `git diff`, контрактов и рисков в ≤ 15 строк. |
 | Бэкенд и базы данных | [`go-backend`](skills/go-backend/SKILL.md) | API, сервисы и конкурентный код на Go. |
 | Бэкенд и базы данных | [`postgresql`](skills/postgresql/SKILL.md) | SQL-запросы, транзакции, изоляция, блокировки, RLS и миграции PostgreSQL. |
 | Веб-фреймворки | [`nextjs`](skills/nextjs/SKILL.md) | Маршруты, серверные границы, рендеринг и кеширование в Next.js. |

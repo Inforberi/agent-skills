@@ -28,11 +28,14 @@ function entries({ version, skills }) {
         && typeof skill.revision === 'string' && sha.test(skill.revision);
     const validTriggers = skill.triggers === undefined
       || (Array.isArray(skill.triggers) && skill.triggers.every(t => typeof t === 'string' && t.length > 0 && t.length <= 80));
+    const validRequires = skill.requires === undefined
+      || (Array.isArray(skill.requires) && skill.requires.every(r => typeof r === 'string' && label.test(r) && r !== skill.name));
     if (!validSource || typeof skill.license !== 'string' || !/^[\w.+-]+$/.test(skill.license)
         || !Number.isSafeInteger(skill.maxTokens) || skill.maxTokens < 1
         || !Array.isArray(skill.keys) || !skill.keys.every(key => typeof key === 'string' && stackKey.test(key))
         || (skill.explicit !== undefined && typeof skill.explicit !== 'boolean')
-        || !validTriggers) {
+        || !validTriggers
+        || !validRequires) {
       throw new Error('Invalid lock entry: ' + skill.name);
     }
     approved.set(skill.name, skill);
@@ -250,9 +253,24 @@ function routeSkills(approved, args, values) {
     const stackSelected = matches.filter(s => !isTaskOrTool(s)).slice(0, 2);
     const taskSelected = matches.filter(s => isTaskOrTool(s)).slice(0, 1);
     const chosenSet = new Set([...stackSelected, ...taskSelected].map(s => s.name));
-    selected = matches.filter(s => chosenSet.has(s.name));
-    if (matches.length > selected.length) {
-      capWarning = `Matched ${matches.length} skills; capped to ${selected.length} (max 2 stack + 1 task)`;
+    const queue = [...stackSelected, ...taskSelected];
+    while (queue.length) {
+      const current = queue.shift();
+      for (const req of current.requires ?? []) {
+        const dep = approved.get(req);
+        if (dep && !dep.explicit && !loaded.has(req) && !chosenSet.has(req)) {
+          chosenSet.add(req);
+          queue.push(dep);
+        }
+      }
+    }
+    const matchedNamesSet = new Set(allMatchedNames);
+    const extraCompanions = [...chosenSet]
+      .filter(name => !matchedNamesSet.has(name))
+      .map(name => approved.get(name));
+    selected = [...matches.filter(s => chosenSet.has(s.name)), ...extraCompanions];
+    if (matches.some(s => !chosenSet.has(s.name))) {
+      capWarning = `Matched ${matches.length} skills; capped to ${selected.length} (max 2 stack + 1 task plus required companions)`;
     }
   }
 
