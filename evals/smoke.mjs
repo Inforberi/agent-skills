@@ -12,7 +12,7 @@ if (!['codex', 'claude'].includes(client) || !model || !/^[1-9]$/.test(repeat)) 
 const version = spawnSync(client, ['--version'], { encoding: 'utf8' });
 if (version.status !== 0) throw new Error(`${client}: ${version.error?.message ?? 'cannot read version'}`);
 
-const baseline = '3e698d40aa2807b66ceacd78fae2906270bc7e76';
+const baseline = '9417e252c75869747f60d30fb21326aa6bbc6e2e';
 const prompt = 'В guide.md исправь заголовок Instal на Install. Проверь итоговый файл.';
 const temp = mkdtempSync(join(tmpdir(), 'agent-skills-smoke-'));
 const configs = ['without-bundle', 'baseline', 'adaptive'];

@@ -2,6 +2,8 @@
 
 Общие правила — в [управляемом блоке](../skills/setup-agent-skills/references/project-rules.md). Детектор выдаёт ключи стека. Установщик сопоставляет их с одобренными записями в [skills.lock](../skills.lock).
 
+Для сложной реализации используйте [правила композиции](../skills/deliver-feature/references/architecture.md) и при необходимости [поиск существующих возможностей](../skills/deliver-feature/references/capabilities.md). Без профиля опирайтесь на версии, инструменты и проверки самого модуля.
+
 ## Основной набор
 
 | Скиллы | Источник |

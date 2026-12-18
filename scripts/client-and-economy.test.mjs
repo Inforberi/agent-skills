@@ -129,6 +129,13 @@ test('quiet-run prints one line on pass and bounded tail on failure or timeout',
   assert.ok(!fail.stderr.includes('line-1\n'));
   assert.ok(fail.stderr.includes('line-10'));
 
+  const log = join(repo.dir, 'diagnostic.txt');
+  const failure = message => repo.run('quiet-run', ['--log', log, '--', process.execPath, '-e',
+    'console.error(process.argv[1]);process.exitCode=7', message]);
+  assert.equal(failure('original').status, 7);
+  assert.equal(failure('replacement').status, 7);
+  assert.equal(readFileSync(log, 'utf8'), 'original');
+
   const timedOut = repo.run('quiet-run', ['--timeout', '150', '--', process.execPath, '-e', 'setTimeout(() => {}, 5000);']);
   assert.equal(timedOut.status, 124);
   assert.match(timedOut.stderr, /timeout/);
@@ -197,6 +204,16 @@ test('project-hook before-read warns on duplicate unchanged reads and resets on 
   assert.equal(first.status, 0, first.stderr);
   assert.match(JSON.parse(first.stdout).hookSpecificOutput.additionalContext, /320 строк/);
 
+  const record = (extra, content) => repo.run('project-hook', ['after-read'], {
+    input: JSON.stringify({ ...JSON.parse(readEvent(extra)), hook_event_name: 'AfterTool', tool_response: { content } }),
+  });
+  assert.equal(record({}, 'truncated').status, 0);
+  assert.equal(existsSync(join(repo.dir, '.agent', 'read-ledger.json')), false);
+  repo.put('.agent/read-ledger.json', JSON.stringify({ version: 1,
+    files: { 'big.js': { sha256: createHash('sha256').update(bigLines).digest('hex'), ranges: [[1,320]] } },
+  }));
+  assert.doesNotMatch(repo.run('project-hook', ['before-read'], { input: readEvent() }).stdout, /не менялся/);
+  assert.equal(record({}, bigLines).status, 0);
   const second = repo.run('project-hook', ['before-read'], { input: readEvent() });
   assert.equal(second.status, 0, second.stderr);
   assert.match(JSON.parse(second.stdout).hookSpecificOutput.additionalContext, /не менялся с прошлого чтения/);
@@ -215,7 +232,7 @@ test('project-hook before-read warns on duplicate unchanged reads and resets on 
   assert.equal(existsSync(join(repo.dir, '.agent', 'read-ledger.json')), false);
 
   // PreCompact clears read-ledger and reminds about .agent/task-state.md when present
-  repo.run('project-hook', ['before-read'], { input: readEvent({ start_line: 1, end_line: 10 }) });
+  record({ start_line: 1, end_line: 10 }, bigLines.split('\n').slice(0, 10).join('\n'));
   assert.equal(existsSync(join(repo.dir, '.agent', 'read-ledger.json')), true);
   execFileSync('git', ['checkout', '-qb', 'feat-a'], { cwd: repo.dir });
   repo.put('.agent/task-state.md', 'BRANCH: feat-a\nSTATUS: in_progress\n- Goal: test\n');
@@ -401,4 +418,72 @@ test('skill-lock prioritizes changed-key relevance, separates deferredSkills, re
   assert.ok(reviewRoute.inferredKeys.includes('task:review'));
   assert.deepEqual(reviewRoute.skills, ['code-review']);
   assert.deepEqual(reviewRoute.uncoveredKeys, []);
+});
+
+test('read coverage is scoped, merged and reset only for the compacting agent', t => {
+  const repo = tempRepo(t);
+  const file = repo.put('test.txt', 'a\nb\nc\nd\n');
+  function hook(action, agent, start = 1, end = 4, response) {
+    const event = { cwd: repo.dir, session_id: 's', agent_id: agent, tool_name: 'Read',
+      hook_event_name: { 'after-read': 'PostToolUse', 'before-read': 'PreToolUse', 'pre-compact': 'PreCompact' }[action],
+      tool_input: { file_path: file, start_line: start, end_line: end }, tool_response: response };
+    const r = repo.run('project-hook', [action], { input: JSON.stringify(event) });
+    assert.equal(r.status, 0, r.stderr);
+    return r.stdout;
+  }
+  hook('after-read', 'a', 1, 2, {content:'a\nb', is_error:true});
+  hook('after-read', 'a', 1, 2, {content:'a\nb', truncated:true});
+  assert.equal(hook('before-read','a'), '');
+  hook('after-read','a',1,2,{content:'a\nb\n'});
+  hook('after-read','a',3,3,{content:'c'});
+  assert.match(hook('before-read','a'), /4-4/);
+  assert.match(hook('before-read','a',1,3), /не менялся/);
+  assert.equal(hook('before-read','b'), '');
+  hook('pre-compact','b');
+  assert.match(hook('before-read','a',2,3), /не менялся/);
+  hook('pre-compact','a');
+  assert.equal(hook('before-read','a'), '');
+});
+
+test('card omits overlapping lines, flags overloads and never borrows a sibling check', t => {
+  const repo = tempRepo(t);
+  repo.put('src/Foo.kt', 'class Foo {\n  public suspend fun save() {\n    persist()\n  }\n}\n');
+  repo.put('.agent/stack.json', JSON.stringify({ modules: [{ path: 'web', checks: ['npm run test'] }] }));
+  const r = repo.run('context-pack', ['--embed','--card','src/Foo.kt:1-3','src/Foo.kt:2-5','src/Foo.kt:1-3']);
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(r.stdout.match(/persist\(\)/g).length, 1);
+  assert.match(r.stdout, /src\/Foo.kt:4-5/);
+  assert.doesNotMatch(r.stdout, /npm run test/);
+  const summary = repo.run('context-pack', ['--json','src/Foo.kt']);
+  assert.ok(JSON.parse(summary.stdout).items[0].symbols.some(s => s.name === 'save'));
+  repo.put('src/Foo.kt', 'fun save() {}\nfun save(x: Int) {}');
+  const ambiguous = repo.run('context-pack', ['src/Foo.kt#save']);
+  assert.notEqual(ambiguous.status, 0);
+  assert.match(ambiguous.stderr, /Ambiguous/);
+});
+
+test('native manifests and project checks work without stack-specific skills', t => {
+  const repo = tempRepo(t);
+  for (const [file, text] of Object.entries({
+    'app/Package.swift': 'import PackageDescription', 'web/Gemfile': 'gem "rake"',
+    'native/CMakeLists.txt': 'project(app)', 'lib/build.zig': 'const std = @import("std");',
+    'api/build.sbt': 'name := "api"', 'mobile/pubspec.yaml': 'name: mobile',
+  })) repo.put(file, text);
+  repo.put('app/Makefile', 'check:\n\tswift test\n');
+  const r = repo.run('detect-stack',['--json']);
+  assert.equal(r.status,0,r.stderr);
+  const stack = JSON.parse(r.stdout);
+  for (const key of ['lang:swift','lang:ruby','tool:cmake','lang:zig','lang:scala','lang:dart']) assert.ok(stack.keys.includes(key), key);
+  assert.equal(stack.modules.find(m => m.path === 'app').checks[0], 'make check');
+});
+
+test('diagnostic keeps first error and final status within tail budget', t => {
+  const repo = tempRepo(t);
+  const r = repo.run('quiet-run', ['--tail','3','--',process.execPath,'-e',
+    'console.log("error: root"); for(let i=0;i<100;i++) console.log(i); process.exitCode=9', 'private-argument']);
+  assert.equal(r.status,9);
+  assert.match(r.stderr,/error: root/);
+  assert.match(r.stderr,/99\n$/);
+  assert.doesNotMatch(r.stderr,/private-argument/);
+  assert.equal(r.stderr.trim().split('\n').length,4);
 });

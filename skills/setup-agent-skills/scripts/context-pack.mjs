@@ -1,3 +1,4 @@
+import { mergeRanges, missingRanges } from './read-ranges.mjs';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmdirSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
@@ -52,6 +53,9 @@ function parseTarget(spec) {
 }
 
 const symbolPatterns = [
+  /^\s*(?:(?:public|private|internal|open|override|static|suspend|protected|final|async|mutating|local)\s+)*(?:fun|func|function|defmodule|defp|fn|sub)\s+([\w$]+)\b/,
+  /^\s*(?:public|private|protected|internal)\s+(?:(?:static|final|override|async|virtual)\s+)*[\w.<>,?[\]]+\s+(\w+)\s*\(/,
+  /^\s*(?:public|private|internal|open|final|data|abstract)\s+(?:class|interface|enum|struct|protocol|record)\s+(\w+)/,
   /^\s*(?:export\s+(?:default\s+)?)?(?:async\s+)?function\s+([A-Za-z_$][\w$]*)\s*\(/,
   /^\s*(?:export\s+(?:default\s+)?)?(?:abstract\s+)?class\s+([A-Za-z_$][\w$]*)\b/,
   /^\s*(?:export\s+)?(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*(?:async\s*)?(?:\([^)]*\)|[A-Za-z_$][\w$]*)\s*=>/,
@@ -83,14 +87,14 @@ function extractSymbols(lines) {
 }
 
 function loadCache(cacheFile) {
-  if (!existsSync(cacheFile)) return { version: 1, files: {} };
+  if (!existsSync(cacheFile)) return { version: 2, files: {} };
   try {
     const parsed = JSON.parse(readFileSync(cacheFile, 'utf8'));
-    if (parsed?.version === 1 && parsed.files && typeof parsed.files === 'object') return parsed;
+    if (parsed?.version === 2 && parsed.files && typeof parsed.files === 'object') return parsed;
   } catch {
     // Ignore corrupt cache
   }
-  return { version: 1, files: {} };
+  return { version: 2, files: {} };
 }
 
 function saveCache(root, cache) {
@@ -146,14 +150,16 @@ function findCheckCommand(root, relFiles, explicitCheck) {
   try {
     const stack = JSON.parse(readFileSync(stackFile, 'utf8'));
     const modules = Array.isArray(stack.modules) ? stack.modules : [];
+    const selected = new Set();
     for (const rel of relFiles) {
-      const matched = modules
-        .filter(mod => mod.checks?.length && (mod.path === '.' || rel === mod.path || rel.startsWith(mod.path + '/')))
-        .sort((a, b) => b.path.length - a.path.length);
-      if (matched.length) return matched[0].checks[0];
+      const match = modules.filter(mod => mod.path === '.' || rel.startsWith(mod.path + '/'))
+        .sort((a, b) => b.path.length - a.path.length)[0];
+      if (!match?.checks?.length) return null;
+      selected.add(match);
     }
-    const rootMod = modules.find(mod => mod.checks?.length);
-    return rootMod?.checks[0] ?? null;
+    if (selected.size !== 1) return null;
+    const [mod] = selected;
+    return mod.path === '.' ? mod.checks[0] : null;
   } catch {
     return null;
   }
@@ -204,25 +210,30 @@ function main() {
   const items = [];
   const relFiles = new Set();
 
-  for (const spec of positionals) {
+  const files = new Map();
+  for (const spec of new Set(positionals)) {
     const target = parseTarget(spec);
     const { real, rel } = resolveProjectFile(root, baseDir, target.file);
     relFiles.add(rel);
-    const stat = statSync(real);
-    const cached = cache.files[rel];
-    const raw = readFileSync(real, 'utf8');
-    const sha256 = createHash('sha256').update(raw).digest('hex');
-    const lines = raw.split(/\r?\n/);
+    if (!files.has(rel)) {
+      const stat = statSync(real);
+      const cached = cache.files[rel];
+      const raw = readFileSync(real, 'utf8');
+      const sha256 = createHash('sha256').update(raw).digest('hex');
+      const lines = raw.split(/\r?\n/);
 
-    let symbols;
-    if (cached && cached.sha256 === sha256 && cached.size === stat.size) {
-      symbols = cached.symbols;
-      cacheHits += 1;
-    } else {
-      symbols = extractSymbols(lines);
-      cache.files[rel] = { sha256, size: stat.size, lineCount: lines.length, symbols };
-      cacheDirty = true;
+      let symbols;
+      if (cached && cached.sha256 === sha256 && cached.size === stat.size) {
+        symbols = cached.symbols;
+        cacheHits += 1;
+      } else {
+        symbols = extractSymbols(lines);
+        cache.files[rel] = { sha256, size: stat.size, lineCount: lines.length, symbols };
+        cacheDirty = true;
+      }
+      files.set(rel, { lines, symbols });
     }
+    const { lines, symbols } = files.get(rel);
 
     if (target.kind === 'range') {
       const start = Math.max(1, target.start);
@@ -248,6 +259,9 @@ function main() {
       });
     } else if (target.kind === 'symbol') {
       const idx = symbols.findIndex(s => s.name === target.symbol);
+      if (idx !== -1 && symbols.some((s, i) => i !== idx && s.name === target.symbol)) {
+        throw new Error(`Ambiguous symbol ${target.symbol} in ${rel}. Specify a line range.`);
+      }
       let start;
       let end;
       if (idx !== -1) {
@@ -256,6 +270,9 @@ function main() {
         end = Math.min(lines.length, Math.max(start + contextLines, nextLine - 1), start + maxLines - 1);
       } else {
         const hitIndex = lines.findIndex(line => line.includes(target.symbol));
+        if (hitIndex >= 0 && lines.some((line,i) => i > hitIndex && line.includes(target.symbol))) {
+          throw new Error(`Multiple matches for ${target.symbol} in ${rel}. Specify a line range.`);
+        }
         if (hitIndex === -1) throw new Error(`Symbol "${target.symbol}" not found in ${rel}`);
         start = Math.max(1, hitIndex + 1 - contextLines);
         end = Math.min(lines.length, hitIndex + 1 + contextLines, start + maxLines - 1);
@@ -296,12 +313,22 @@ function main() {
   }
 
   if (values.card) {
-    const fileSpecs = items.map(item => (item.start ? `${item.file}:${item.start}-${item.end}` : item.file));
+    const seen = new Map();
+    const card = items.flatMap(item => {
+      if (!item.start) return [item];
+      const ranges = seen.get(item.file) ?? [];
+      const next = [item.start, item.end];
+      seen.set(item.file, mergeRanges(ranges, next));
+      return missingRanges(ranges, next).map(([start, end]) => ({
+        file: item.file, start, end, snippet: values.embed && formatLines(files.get(item.file).lines, start, end),
+      }));
+    });
+    const fileSpecs = card.map(item => (item.start ? `${item.file}:${item.start}-${item.end}` : item.file));
     const linesOut = [
       `GOAL: ${values.goal ?? '<опишите ожидаемый результат в одну строку>'}`,
       `CWD: ${root}`,
       `FILES: ${fileSpecs.join(', ')}`,
-      `CONTRACTS: ${values.contracts ?? '<публичные контракты и граничные условия>'}`,
+      `CONTRACTS: ${values.contracts ?? '<готовые входы, инварианты и ограничения>'}`,
       `DO NOT: ${values.forbid ?? 'не читать лишние файлы, не менять код вне FILES'}`,
       `CHECK: ${checkCommand ?? '<целевая команда проверки>'}`,
       'REPORT: STATUS / CHANGED / EVIDENCE / BLOCKER (<= 10 строк)',
@@ -309,7 +336,7 @@ function main() {
     if (relatedTests.length) linesOut.push(`RELATED TESTS: ${relatedTests.join(', ')}`);
     if (values.embed) {
       linesOut.push('', '--- CONTEXT (встроено; не перечитывай эти диапазоны с диска) ---');
-      for (const item of items) {
+      for (const item of card) {
         linesOut.push(`### ${item.file}${item.start ? `:${item.start}-${item.end}` : ` (${item.lineCount} lines, signatures)`}`);
         linesOut.push(item.snippet);
       }

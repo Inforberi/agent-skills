@@ -6,7 +6,7 @@
 
 - **Независимость от клиента и модели.** Работает в Codex, Claude Code, Gemini CLI, Antigravity, Cursor, GitHub Copilot, OpenCode и любом другом клиенте через единый реестр [clients.json](skills/setup-agent-skills/assets/clients.json).
 - **Оркестратор и младшие модели.** Сильная модель (`orchestrator`) проектирует и принимает работу, а поиск и механические правки уходят более дешёвым моделям (`scout`, `executor`) по уровням из `.agent/models.json`.
-- **Экономия токенов без урезания качества.** Поиск до чтения, точечные диапазоны строк, запрет на повторное чтение неизменённых файлов, компактные пакеты контекста и тихие команды проверки.
+- **Экономия токенов без урезания качества.** Поиск до чтения, точечные диапазоны строк, учёт уже доступных строк, компактные пакеты контекста и тихие команды проверки.
 - **Умный подбор и безопасный поиск скиллов.** Нужные профили подключаются по стеку и запросу через `skills.lock`, а недостающие ищутся у доверенных авторов и закрепляются по полному 40-символьному SHA.
 
 ---
@@ -89,7 +89,7 @@ npx --yes skills@1.7.4 add "https://github.com/Inforberi/agent-skills.git#${REVI
 | [`install-project-rules.mjs`](skills/setup-agent-skills/scripts/install-project-rules.mjs) | Безопасно записывает управляемый блок правил и импорты для выбранных клиентов. | `node .../install-project-rules.mjs --client <id>` |
 | [`skill-lock.mjs`](skills/setup-agent-skills/scripts/skill-lock.mjs) | Управляет `skills.lock`: `init`, `route`, `find`, `approve`, `install`, `doctor`, `update`. | `node .../skill-lock.mjs route --query "..." --detail` |
 | [`context-pack.mjs`](skills/setup-agent-skills/scripts/context-pack.mjs) | Вырезает нужные строки/`#Symbol`/сигнатуры, ищет тесты и собирает карточку поручения. | `node .../context-pack.mjs --card --goal "..." file#Sym` |
-| [`quiet-run.mjs`](skills/setup-agent-skills/scripts/quiet-run.mjs) | Запускает проверку тихо: одна строка `ok` при успехе или хвост лога при сбое. | `node .../quiet-run.mjs -- npm test` |
+| [`quiet-run.mjs`](skills/setup-agent-skills/scripts/quiet-run.mjs) | Запускает проверку тихо: одна строка при успехе, первая распознанная ошибка и конец вывода при сбое. | `node .../quiet-run.mjs -- npm test` |
 | [`project-hook.mjs`](skills/setup-agent-skills/scripts/project-hook.mjs) | Единый обработчик хуков `session`, `before-read` и `after-edit`/`after-file-edit`. | Вызывается из конфига хуков клиента |
 | [`check-ui.mjs`](skills/product-ui/scripts/check-ui.mjs) | Проверяет стили и разметку на соответствие дизайн-контракту (`design.md`). | `node .../check-ui.mjs` |
 | [`analyze-session.mjs`](scripts/analyze-session.mjs) | Разбирает JSONL-логи Claude, Codex и Gemini/Antigravity, ищет лишние чтения и проверки. | `node scripts/analyze-session.mjs session.jsonl` |
@@ -114,12 +114,12 @@ npx --yes skills@1.7.4 add "https://github.com/Inforberi/agent-skills.git#${REVI
 ## Как работает экономия токенов и оркестрация
 
 1. **Прогрессивная загрузка и лимит на скиллы.** В начале сеанса в контексте присутствуют только короткие заголовки (`name` + `description`). При задаче `skill-lock.mjs route --query --detail --changed-key ...` ранжирует профили по релевантности (приоритет у изменённой области и запроса) и загружает до двух профилей стека и одного профиля задачи; отложенные возвращаются в `deferredSkills`.
-2. **Жёсткие правила чтения и вывода.** Сначала поиск через `rg -n`, затем чтение только нужных строк; неизменённые файлы повторно не читаются (исключение — восстановление после сжатия контекста; после правки проверяется `git diff`), проверки запускаются через `quiet-run.mjs`, а успешные проверки без правок не повторяются.
-3. **Разделение по сложности задачи:**
+2. **Контекст по задаче.** Начните с публичного входа, сигнатур и тестов. При необходимости проверьте потребителей и [навигатор проекта](skills/deliver-feature/references/capabilities.md). Расширяйте чтение при риске, изменении или утрате контекста. После правок проверьте diff, индекс и новые файлы. Повторяйте успешные проверки при изменении значимых входов.
+3. **Делегирование** допускается с разрешения, если экономит работу с учётом подготовки, приёмки и риска переделок.
    - **Локальная правка (≤ ~30 строк) или архитектура:** делает сам `orchestrator` без запуска субагентов.
-   - **Неизвестное место в коде:** запускается `scout` со скиллом `scout` — возвращает до 15 строк `path:start-end` без дампа кода.
+   - **Неизвестное место в коде:** помогает `scout` со скиллом `scout` — возвращает до 15 строк `path:start-end` без дампа кода.
    - **Механические или независимые правки:** `context-pack.mjs --card` собирает карточку (`GOAL / CWD / FILES / CONTRACTS / DO NOT / CHECK / REPORT`) с точными диапазонами без дублирования кода (`--embed` — только если у исполнителя нет доступа к чтению), её выполняет `executor` со скиллом `execute-task` и отчитывается ≤ 10 строками.
-   - **Приёмка:** `orchestrator` проверяет `git diff` по изменённым файлам и запускает `CHECK`; после двух сбоев исполнителя задачу забирает сам.
+   - **Приёмка:** `orchestrator` сверяет изменения и результат `CHECK`; после двух сбоев исполнителя задачу забирает сам.
 
 Подробные правила: [handoff.md](skills/deliver-feature/references/handoff.md) · [client-delegation.md](skills/setup-agent-skills/references/client-delegation.md).
 
@@ -139,13 +139,19 @@ npx --yes skills@1.7.4 add "https://github.com/Inforberi/agent-skills.git#${REVI
 Хуки исполняют команды проекта и подключаются только по явному разрешению:
 
 - `SessionStart` сбрасывает `.agent/read-ledger.json` и обновляет `.agent/stack.json`.
-- `before-read` (`PreToolUse` / `BeforeTool`) предупреждает при повторном чтении неизменённого файла (кроме случаев восстановления после сжатия контекста) и напоминает читать диапазонами файлы > 300 строк (не блокируя чтение).
+- Подключайте `before-read` вместе с `after-read` из обновлённых шаблонов. Первый подсказывает недостающие диапазоны, второй учитывает полученный текст при совпадении с файлом. При доступных идентификаторах имя журнала и снимка включает хеш сеанса и исполнителя. Без них файл общий. Shell-команды и неподдерживаемые форматы ответа не учитываются.
 - `pre-compact` (`PreCompact`) сбрасывает `.agent/read-ledger.json` перед сжатием контекста и напоминает перечитать `.agent/task-state.md`, если он ведётся.
 - `after-edit` / `after-file-edit` (`PostToolUse` / `AfterTool`) тихо прогоняет быстрый форматтер/линт и выводит хвост только при ошибке.
 
 Примеры конфигов: [claude.json](skills/setup-agent-skills/assets/hooks/claude.json) · [codex.json](skills/setup-agent-skills/assets/hooks/codex.json) · [gemini.json](skills/setup-agent-skills/assets/hooks/gemini.json) · [инструкция по хукам](skills/setup-agent-skills/references/hooks.md).
 
 ---
+
+### Ограничение вывода
+
+`context-pack.mjs --card --embed` убирает повторяющиеся строки пересекающихся диапазонов. Для перегруженного символа укажите диапазон явно. Для нескольких модулей укажите проверку через `--check`. Сверяйте её рабочий каталог. При отсутствии профиля проверьте локальный пример, версии и CI. Детектор учитывает также Package.swift, Gemfile, CMakeLists.txt, build.zig, build.sbt и pubspec.yaml.
+
+`quiet-run.mjs --log PATH -- COMMAND` при ошибке сохраняет захваченный вывод в **новый** файл с правами 0600 относительно каталога запуска. Не используйте для чувствительных логов. Действует буфер 8 МиБ. Без флага лог на диск не пишется.
 
 ## Проверка набора, телеметрия и evals
 

@@ -19,33 +19,35 @@ PRODUCT_UI = ["skills/product-ui/SKILL.md", UI + "design.md", UI + "release-chec
 MODES = UI + "modes.md"
 ROUTING = "skills/deliver-feature/references/project-routing.md"
 DISCOVERY = SETUP + "discovery.md"
+# Measured ceilings before the engineering changes (9417e25), including shared files once.
 SCENARIOS = {
-    "local-fix": (450, [CORE]),
-    "go-api": (1250, GO),
-    "go-postgresql": (2050, [*GO, "skills/postgresql/SKILL.md", "skills/postgresql/references/patterns.md"]),
-    "go-security": (1550, [*GO, SETUP + "change-risks.md", SETUP + "security.md"]),
-    "nextjs-ui": (2500, [CORE, "skills/nextjs/SKILL.md", *PRODUCT_UI, UI + "visual-patterns.md"]),
-    "new-ui": (3650, [CORE, *PRODUCT_UI, MODES, UI + "visual-patterns.md",
+    "local-fix": (389, [CORE]),
+    "go-api": (1143, GO),
+    "go-postgresql": (1974, [*GO, "skills/postgresql/SKILL.md", "skills/postgresql/references/patterns.md"]),
+    "go-security": (1442, [*GO, SETUP + "change-risks.md", SETUP + "security.md"]),
+    "nextjs-ui": (2422, [CORE, "skills/nextjs/SKILL.md", *PRODUCT_UI, UI + "visual-patterns.md"]),
+    "new-ui": (3439, [CORE, *PRODUCT_UI, MODES, UI + "visual-patterns.md",
                       "skills/product-ui/templates/design.md", "skills/design-from-brief/SKILL.md",
                       "skills/design-from-brief/references/design-research.md"]),
-    "debug": (1500, [CORE, "skills/deliver-feature/SKILL.md", "skills/deliver-feature/references/debug.md"]),
-    "design-to-code": (3600, [CORE, "skills/build-from-design/SKILL.md", MODES, UI + "visual-verification.md",
+    "debug": (1185, [CORE, "skills/deliver-feature/SKILL.md", "skills/deliver-feature/references/debug.md"]),
+    "design-to-code": (3554, [CORE, "skills/build-from-design/SKILL.md", MODES, UI + "visual-verification.md",
                              "skills/build-from-design/references/layout.md", SETUP + "mockup-review.md", *PRODUCT_UI]),
-    "mobile-reroute": (2800, [CORE, "skills/product-ui/SKILL.md", MODES, ROUTING, UI + "interaction.md",
+    "mobile-reroute": (2227, [CORE, "skills/product-ui/SKILL.md", MODES, ROUTING, UI + "interaction.md",
                               DISCOVERY, SETUP + "concurrency.md"]),
-    "engineering-with-ponytail": (2400, [*GO, VENDORED]),
-    "architecture-change": (2200, [CORE, VENDORED, "skills/deliver-feature/SKILL.md",
-                                  "skills/deliver-feature/references/architecture.md"]),
-    "setup": (3400, [CORE, "skills/setup-agent-skills/SKILL.md", ROUTING,
+    "engineering-with-ponytail": (1887, [*GO, VENDORED]),
+    "architecture-change": (1912, [CORE, VENDORED, "skills/deliver-feature/SKILL.md",
+                                  "skills/deliver-feature/references/architecture.md",
+                                 "skills/deliver-feature/references/capabilities.md"]),
+    "setup": (2646, [CORE, "skills/setup-agent-skills/SKILL.md", ROUTING,
                      *(SETUP + file for file in ("revision.md", "installation.md", "apply-rules.md", "client-delegation.md"))]),
-    "delegated-execution": (1850, [CORE, "skills/deliver-feature/SKILL.md",
+    "delegated-execution": (1661, [CORE, "skills/deliver-feature/SKILL.md",
                                     "skills/deliver-feature/references/handoff.md", "skills/execute-task/SKILL.md"]),
-    "scout-search": (1750, [CORE, "skills/deliver-feature/SKILL.md",
+    "scout-search": (1560, [CORE, "skills/deliver-feature/SKILL.md",
                             "skills/deliver-feature/references/handoff.md", "skills/scout/SKILL.md"]),
-    "reviewer-audit": (1750, [CORE, "skills/deliver-feature/SKILL.md",
+    "reviewer-audit": (1624, [CORE, "skills/deliver-feature/SKILL.md",
                               "skills/deliver-feature/references/handoff.md", "skills/code-review/SKILL.md"]),
 }
-EXTERNAL_ROUTES = {"design-to-code": (11600, ("unslop",))}
+TOTAL_LIMITS = {"design-to-code": 11554}
 
 
 def main():
@@ -90,23 +92,35 @@ def main():
             words = description.group(1).split()
             check(f"{name} description", sum(not re.fullmatch(r"[|>][+-]?", word) for word in words), 25, "words")
 
-    check("always-loaded-metadata", counts[CORE] + description_tokens, 1200)
+    check("always-loaded-metadata", counts[CORE] + description_tokens, 992)
+    companions = {item["name"]: item.get("requires", []) for item in skills}
 
     for name, (limit, paths) in SCENARIOS.items():
         missing = [path for path in paths if path not in counts]
         if missing:
             errors.append(f"{name}: missing budgeted files: {', '.join(missing)}")
         else:
-            internal = sum(counts[path] for path in set(paths))
-            check(name, internal, limit)
-            if name in EXTERNAL_ROUTES:
-                total_limit, external = EXTERNAL_ROUTES[name]
-                absent = [profile for profile in external if profile not in external_limits]
-                if absent:
-                    errors.append(f"{name}: missing external profiles: {', '.join(absent)}")
+            included = set(paths)
+            pending = [Path(path).parent.name for path in paths if path.endswith("/SKILL.md")]
+            visited = set()
+            reserved = 0
+            while pending:
+                profile = pending.pop()
+                if profile in visited:
+                    continue
+                visited.add(profile)
+                pending.extend(companions.get(profile, []))
+                if profile in external_limits:
+                    reserved += external_limits[profile]
+                elif profile in bundle_limits:
+                    included.add(f"skills/{profile}/SKILL.md")
                 else:
-                    reserved = sum(external_limits[profile] for profile in external)
-                    check(f"{name} (including {reserved} reserved external tokens)", internal + reserved, total_limit)
+                    errors.append(f"{name}: unknown companion {profile}")
+            internal = sum(counts[path] for path in included)
+            check(name, internal, limit)
+            if reserved:
+                check(f"{name} (including {reserved} reserved external tokens)",
+                      internal + reserved, TOTAL_LIMITS.get(name, limit))
 
     if errors:
         raise SystemExit("\n".join(errors))

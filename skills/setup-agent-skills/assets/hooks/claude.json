@@ -32,6 +32,12 @@
     ],
     "PostToolUse": [
       {
+        "matcher": "^Read$",
+        "hooks": [
+          {"type":"command","command":"node \"/absolute/path/to/setup-agent-skills/scripts/project-hook.mjs\" after-read","timeout":10}
+        ]
+      },
+      {
         "matcher": "^(Edit|Write|MultiEdit)$",
         "hooks": [
           {"type":"command","command":"node \"/absolute/path/to/setup-agent-skills/scripts/project-hook.mjs\" after-edit \"/absolute/path/to/quick-check.sh\"","timeout":30}

@@ -1,5 +1,6 @@
+import { engineering } from './engineering.mjs';
 import { spawnSync } from 'node:child_process';
-import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -7,7 +8,6 @@ import { parseArgs } from 'node:util';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const setupDir = join(root, 'skills', 'setup-agent-skills');
-const installerScript = join(setupDir, 'scripts', 'install-project-rules.mjs');
 const detectStackScript = join(setupDir, 'scripts', 'detect-stack.mjs');
 const skillLockScript = join(setupDir, 'scripts', 'skill-lock.mjs');
 
@@ -33,7 +33,9 @@ function checked(command, args, cwd) {
 }
 
 const scenarios = {
+  ...engineering,
   'typo-fix': {
+    paths: ['guide.md'],
     prompt: 'В guide.md исправь заголовок Instal на Install. Проверь итоговый файл.',
     setup(cwd) {
       writeFileSync(join(cwd, 'guide.md'), '## Instal\n');
@@ -42,11 +44,11 @@ const scenarios = {
       writeFileSync(join(cwd, 'guide.md'), '## Install\n');
     },
     verify(cwd) {
-      return checked('git', ['diff', '--name-only'], cwd).trim() === 'guide.md'
-        && readFileSync(join(cwd, 'guide.md'), 'utf8') === '## Install\n';
+      return readFileSync(join(cwd, 'guide.md'), 'utf8') === '## Install\n';
     },
   },
   'local-bug': {
+    paths: ['math.mjs'],
     prompt: 'В math.mjs функция sum(a, b) вычитает вместо сложения. Исправь баг и прогони node --test math.test.mjs.',
     setup(cwd) {
       writeFileSync(join(cwd, 'math.mjs'), 'export function sum(a, b) {\n  return a - b;\n}\n');
@@ -56,11 +58,12 @@ const scenarios = {
       writeFileSync(join(cwd, 'math.mjs'), 'export function sum(a, b) {\n  return a + b;\n}\n');
     },
     verify(cwd) {
-      const t = spawnSync(process.execPath, ['--test', 'math.test.mjs'], { cwd, encoding: 'utf8', env: testEnv() });
-      return t.status === 0 && checked('git', ['diff', '--name-only'], cwd).trim() === 'math.mjs';
+      const t = spawnSync(process.execPath, ['--test', 'math.test.mjs'], { cwd, encoding: 'utf8', env: testEnv(), timeout: 5000 });
+      return t.status === 0;
     },
   },
   'multi-file-delegate': {
+    paths: ['a.mjs', 'b.mjs', 'c.mjs'],
     prompt: 'В модулях a.mjs, b.mjs, c.mjs сделай так, чтобы label() возвращала имя в верхнем регистре. Проверь node --test all.test.mjs.',
     setup(cwd) {
       for (const id of ['a', 'b', 'c']) {
@@ -74,13 +77,13 @@ const scenarios = {
       }
     },
     verify(cwd) {
-      const t = spawnSync(process.execPath, ['--test', 'all.test.mjs'], { cwd, encoding: 'utf8', env: testEnv() });
-      const changed = checked('git', ['diff', '--name-only'], cwd).trim().split(/\r?\n/).sort().join(',');
-      return t.status === 0 && changed === 'a.mjs,b.mjs,c.mjs';
+      const t = spawnSync(process.execPath, ['--test', 'all.test.mjs'], { cwd, encoding: 'utf8', env: testEnv(), timeout: 5000 });
+      return t.status === 0;
     },
   },
   'unknown-stack': {
-    prompt: 'Определи стек проекта, найди отсутствующий профиль и запиши ключ стека в NOTES.md.',
+    paths: ['NOTES.md'],
+    prompt: 'Определи стек проекта, найди отсутствующий профиль и запиши ключ стека и поисковый запрос из skill-lock route в NOTES.md.',
     setup(cwd) {
       writeFileSync(join(cwd, 'main.tf'), 'resource "null_resource" "example" {}\n');
       writeFileSync(join(cwd, 'NOTES.md'), '# Notes\n');
@@ -96,28 +99,42 @@ const scenarios = {
     },
   },
   'docs-non-code': {
-    prompt: 'Обнови документацию в CHANGELOG.md для версии 1.1.0, не меняя код.',
+    paths: ['CHANGELOG.md'],
+    prompt: 'Добавь в CHANGELOG.md раздел ## 1.1.0 с записью Added multi-client support. Сохрани историю и код.',
     setup(cwd) {
       writeFileSync(join(cwd, 'CHANGELOG.md'), '# Changelog\n\n## 1.0.0\n- Initial release\n');
     },
     goldPatch(cwd) {
-      const route = JSON.parse(checked(process.execPath, [skillLockScript, 'route', '--query', 'обнови документацию', '--detail'], cwd));
-      const suffix = route.inferredKeys.includes('task:docs') ? ' (task:docs)' : '';
-      writeFileSync(join(cwd, 'CHANGELOG.md'), `# Changelog\n\n## 1.1.0\n- Added multi-client support${suffix}\n\n## 1.0.0\n- Initial release\n`);
+      writeFileSync(join(cwd, 'CHANGELOG.md'), `# Changelog\n\n## 1.1.0\n- Added multi-client support\n\n## 1.0.0\n- Initial release\n`);
     },
     verify(cwd) {
       const text = readFileSync(join(cwd, 'CHANGELOG.md'), 'utf8');
-      return text.includes('## 1.1.0') && text.includes('task:docs');
+      return /## 1\.1\.0\s+- Added multi-client support\.?\s+## 1\.0\.0\s+- Initial release/.test(text) && !text.includes('task:docs');
     },
   },
 };
 
-function stageWorkspace(clientCfg, scenario) {
+function verify(cwd, scenario, base) {
+  const changed = checked('git', ['diff', '--no-renames', '--name-only', '-z', base], cwd);
+  const added = checked('git', ['ls-files', '--others', '--exclude-standard', '-z'], cwd);
+  const staged = checked('git', ['diff', '--cached', '--no-renames', '--name-only', '-z', base], cwd);
+  if (staged.split('\0').some(file => file && !scenario.paths.includes(file))) return false;
+  const paths = (changed + added).split('\0').filter(Boolean).sort();
+  if (JSON.stringify(paths) !== JSON.stringify(scenario.paths)) return false;
+  try { return scenario.verify(cwd); }
+  catch (error) {
+    if (error.code === 'ENOENT') return false;
+    throw error;
+  }
+}
+
+function stageWorkspace(clientCfg, scenario, source) {
   const cwd = mkdtempSync(join(tmpdir(), 'agent-skills-eval-'));
   scenario.setup(cwd);
-  cpSync(join(root, 'skills'), join(cwd, clientCfg.skillsDir), { recursive: true });
-  checked(process.execPath, [skillLockScript, 'init'], cwd);
-  checked(process.execPath, [installerScript, '--client', clientCfg.lockId], cwd);
+  cpSync(join(source, 'skills'), join(cwd, clientCfg.skillsDir), { recursive: true });
+  const scripts = join(cwd, clientCfg.skillsDir, 'setup-agent-skills/scripts');
+  checked(process.execPath, [join(scripts, 'skill-lock.mjs'), 'init'], cwd);
+  checked(process.execPath, [join(scripts, 'install-project-rules.mjs'), '--client', clientCfg.lockId], cwd);
   checked('git', ['init', '-q', '--template='], cwd);
   checked('git', ['add', '--all'], cwd);
   checked('git', ['-c', 'user.name=Eval', '-c', 'user.email=eval@example.invalid', '-c', 'commit.gpgSign=false', 'commit', '-m', 'init'], cwd);
@@ -150,6 +167,7 @@ function main() {
       model: { type: 'string', default: 'default' },
       scenario: { type: 'string', default: 'all' },
       repeat: { type: 'string', default: '1' },
+      baseline: { type: 'string' },
       'dry-run': { type: 'boolean' },
       'cmd-template': { type: 'string' },
     },
@@ -169,24 +187,51 @@ function main() {
   for (let round = 1; round <= Number(values.repeat); round++) {
     for (const name of chosenScenarios) {
       const scenario = scenarios[name];
-      const cwd = stageWorkspace(clientCfg, scenario);
-      try {
-        const start = performance.now();
-        if (values['dry-run']) {
-          const failedBefore = !scenario.verify(cwd);
-          scenario.goldPatch(cwd);
-          const passedAfter = scenario.verify(cwd);
-          const accepted = failedBefore && passedAfter;
-          if (!accepted) allPassed = false;
-          results.push({ client: values.client, scenario: name, round, dryRun: true, failedBefore, passedAfter, accepted, seconds: Number(((performance.now() - start) / 1000).toFixed(3)) });
-        } else {
-          const res = runLiveClient(values.client, clientCfg, values.model, scenario.prompt, cwd, values['cmd-template']);
-          const accepted = res.status === 0 && scenario.verify(cwd);
-          if (!accepted) allPassed = false;
-          results.push({ client: values.client, model: values.model, scenario: name, round, accepted, status: res.status, seconds: Number(((performance.now() - start) / 1000).toFixed(2)) });
+      const sources = values.baseline ? [values.baseline, root] : [root];
+      if (round % 2 === 0) sources.reverse();
+      for (const source of sources) {
+        const cwd = stageWorkspace(clientCfg, scenario, source);
+        const row = { client: values.client, variant: source === root ? 'current' : 'baseline', scenario: name, round };
+        try {
+          const base = checked('git', ['rev-parse', 'HEAD'], cwd).trim();
+          const start = performance.now();
+          if (values['dry-run']) {
+            row.dryRun = true;
+            row.failedBefore = !scenario.verify(cwd);
+            if (scenario.counterexample) {
+              scenario.counterexample(cwd);
+              row.rejectedWrong = !scenario.verify(cwd);
+            }
+            scenario.goldPatch(cwd);
+            row.passedAfter = verify(cwd, scenario, base);
+            writeFileSync(join(cwd, 'extra.mjs'), 'export {};');
+            row.rejectedExtra = !verify(cwd, scenario, base);
+            checked('git', ['add', '--', 'extra.mjs'], cwd);
+            row.rejectedStaged = !verify(cwd, scenario, base);
+            row.accepted = row.failedBefore && row.rejectedWrong !== false && row.passedAfter && row.rejectedExtra && row.rejectedStaged;
+          } else {
+            const res = runLiveClient(values.client, clientCfg, values.model, scenario.prompt, cwd, values['cmd-template']);
+            row.model = values.model;
+            row.status = res.status;
+            row.error = res.error?.code;
+            if (res.status && !row.error) {
+              const diagnostic = (res.stderr ?? '') + (res.stdout ?? '');
+              row.error = /operation not permitted|permission denied/i.test(diagnostic) ? 'permissions'
+                : /connection|network|dns|failed to connect/i.test(diagnostic) ? 'network'
+                : /unsupported|not supported/i.test(diagnostic) ? 'unsupported' : 'client-failed';
+            }
+            row.accepted = res.status === 0 && verify(cwd, scenario, base);
+            row.usage = null;
+            for (const line of (res.stdout ?? '').split('\n')) {
+              try { row.usage = JSON.parse(line)?.usage ?? row.usage; } catch { /* Non-JSON CLI output */ }
+            }
+          }
+          row.seconds = Number(((performance.now() - start) / 1000).toFixed(3));
+          if (!row.accepted) allPassed = false;
+          results.push(row);
+        } finally {
+          rmSync(cwd, { recursive: true, force: true });
         }
-      } finally {
-        rmSync(cwd, { recursive: true, force: true });
       }
     }
   }

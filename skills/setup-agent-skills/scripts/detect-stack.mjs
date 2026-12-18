@@ -5,7 +5,7 @@ import { delimiter, join, posix, relative, resolve, sep } from 'node:path';
 import { parseArgs } from 'node:util';
 
 const ignored = /(^|\/)(?:\.[^/]+|node_modules|vendor|dist|build|target|coverage|__pycache__|fixtures|__fixtures__)(\/|$)/;
-const source = /\.(?:go|[cm]?[jt]sx?|py|rs|java|kt|cs|php|exs?|sql|css|scss|html|svelte|vue)$/i;
+const source = /\.(?:go|[cm]?[jt]sx?|py|rs|java|kt|swift|rb|c|cc|cpp|h|hpp|zig|scala|lua|dart|cs|php|exs?|sql|css|scss|html|svelte|vue)$/i;
 const jsSource = /\.(?:[cm]?[jt]sx?|svelte|vue)$/i;
 const ui = /\.(?:[jt]sx|css|scss|html|svelte|vue)$/i;
 const data = /(?:\.(?:sql|prisma)$|(?:^|\/)(?:migrations|prisma)\/|(?:^|\/)sqlc\.ya?ml$)/i;
@@ -21,7 +21,7 @@ const categories = {
   test: ['vitest', 'jest', 'playwright', 'cypress', 'pytest'],
   infra: ['docker', 'kubernetes', 'terraform', 'nginx', 'traefik', 'pm2'],
   ci: ['github-actions', 'gitlab-ci'],
-  tool: ['figma', 'openpencil'],
+  tool: ['cmake', 'figma', 'openpencil'],
 };
 const technologyKeys = new Map(Object.entries(categories).flatMap(([category, names]) =>
   names.map(name => [name, category + ':' + name])));
@@ -35,8 +35,12 @@ const nodeTechnologies = {
   canvas: 'canvas', 'skia-canvas': 'canvas', regl: 'webgl', gl: 'webgl',
   vitest: 'vitest', jest: 'jest', '@playwright/test': 'playwright', playwright: 'playwright', cypress: 'cypress', pm2: 'pm2',
 };
+const languageMarkers = new Map([
+  ['Package.swift', 'swift'], ['Gemfile', 'ruby'], ['build.zig', 'zig'], ['build.sbt', 'scala'],
+  ['CMakeLists.txt', 'cmake'], ['pubspec.yaml', 'dart'],
+]);
 const extraMarkers = /(?:^|\/)(?:components\.json|(?:Dockerfile|Containerfile)(?:\.[\w-]+)?|nginx\.conf|traefik\.(?:ya?ml|toml)|ecosystem\.config\.\w+|\.mcp\.json|\.gitlab-ci\.ya?ml)$/;
-const checkCommand = /^(?:(?:make|just|task|composer) [\w:-]+|(?:npm|pnpm|yarn|bun) run [\w:-]+|go (?:test|vet) \.\/\.\.\.|cargo (?:check|test|clippy)|(?:uv run |python(?:3)? -m )?pytest|python(?:3)? -m unittest discover|(?:dotnet|mix) test)$/;
+const checkCommand = /^(?:(?:make|just|task|composer) [\w:-]+|(?:npm|pnpm|yarn|bun) run [\w:-]+|go (?:test|vet) \.\/\.\.\.|cargo (?:check|test|clippy)|(?:uv run |python(?:3)? -m )?pytest|python(?:3)? -m unittest discover|(?:dotnet|mix|swift|sbt|mvn|gradle|dart|flutter) test|zig build test)$/;
 
 function git(args, cwd = process.cwd()) {
   return execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 16 * 1024 * 1024 });
@@ -136,6 +140,7 @@ function inspect(file, path, text, files, readText) {
   const version = (pattern) => text.match(pattern)?.[1] ?? null;
 
   if (marker === 'go.mod') stacks.go = version(/^go\s+(\S+)/m);
+  if (languageMarkers.has(marker)) stacks[languageMarkers.get(marker)] = null;
   if (marker === 'Cargo.toml') stacks.rust = version(/^rust-version\s*=\s*"([^"]+)"/m);
   if (marker === 'pyproject.toml') {
     stacks.python = version(/^\s*requires-python\s*=\s*["']([^"']+)/m);
@@ -323,7 +328,7 @@ function readStackCache(root, scopeKey, fingerprint) {
   if (!existsSync(cachePath)) return null;
   try {
     const cache = JSON.parse(readFileSync(cachePath, 'utf8'));
-    const entry = cache?.version === 1 ? cache.entries?.[scopeKey] : null;
+    const entry = cache?.version === 2 ? cache.entries?.[scopeKey] : null;
     if (entry && entry.fingerprint === fingerprint && entry.result) return entry.result;
   } catch {
     return null;
@@ -334,13 +339,13 @@ function readStackCache(root, scopeKey, fingerprint) {
 function writeStackCache(root, scopeKey, fingerprint, result) {
   const cacheDir = join(root, '.agent', 'cache');
   const cachePath = join(cacheDir, 'stack-cache.json');
-  let cache = { version: 1, entries: {} };
+  let cache = { version: 2, entries: {} };
   if (existsSync(cachePath)) {
     try {
       const parsed = JSON.parse(readFileSync(cachePath, 'utf8'));
-      if (parsed?.version === 1 && parsed.entries) cache = parsed;
+      if (parsed?.version === 2 && parsed.entries) cache = parsed;
     } catch {
-      cache = { version: 1, entries: {} };
+      cache = { version: 2, entries: {} };
     }
   }
   cache.entries[scopeKey] = { fingerprint, result };
@@ -370,7 +375,7 @@ function main() {
     || scopes.some(scope => /(?:^|\/)(?:fixtures|__fixtures__)(?:\/|$)/.test(scope) && inScope(file, scope));
   const files = new Set([...tracked, ...untracked].filter(included));
   const marker = /(?:^|\/)(?:AGENTS\.md|go\.mod|Cargo\.toml|pyproject\.toml|requirements(?:-[\w-]+)?\.txt|pom\.xml|build\.gradle(?:\.kts)?|[^/]+\.csproj|composer\.json|mix\.exs|package\.json|GNUmakefile|[Mm]akefile|\.?[Jj]ustfile|Taskfile\.ya?ml|schema\.prisma|sqlc\.ya?ml|tailwind\.config\.[\w]+|tokens\.css|(?:docker-)?compose(?:[.-][\w-]+)?\.ya?ml)$/;
-  const isKnownMarker = file => marker.test(file) || extraMarkers.test(file) || /^\.github\/workflows\/[^/]+\.ya?ml$/.test(file) || /(?:^|\/)[^/]+\.tf$/i.test(file);
+  const isKnownMarker = file => languageMarkers.has(posix.basename(file)) || marker.test(file) || extraMarkers.test(file) || /^\.github\/workflows\/[^/]+\.ya?ml$/.test(file) || /(?:^|\/)[^/]+\.tf$/i.test(file);
   const scopeKey = JSON.stringify({ scopes, checkTools: Boolean(values['check-tools']) });
   const cacheKey = computeFingerprint(root, repository, scopes, files, isKnownMarker, values['check-tools']);
   const cachedResult = readStackCache(root, scopeKey, cacheKey);
@@ -494,7 +499,7 @@ function main() {
   if (['ui', 'tokens', 'tailwind'].some(layer => layers.has(layer))) keys.add('concern:ui');
   for (const concern of concerns) changedKeys.add('concern:' + concern);
   for (const key of changedKeys) keys.add(key);
-  const defaults = { go: 'go test ./...', rust: 'cargo test', python: 'python -m unittest discover', dotnet: 'dotnet test', elixir: 'mix test' };
+  const defaults = { go: 'go test ./...', rust: 'cargo test', python: 'python -m unittest discover', dotnet: 'dotnet test', elixir: 'mix test', swift: 'swift test' };
   for (const module of modules.values()) {
     if (!module.checks.some(check => check.priority < 3)) {
       const standard = Object.keys(module.stacks).map(stack => defaults[stack]).filter(Boolean);
@@ -506,7 +511,7 @@ function main() {
   const appCount = moduleList.filter(module => Object.keys(module.stacks).some(stack => !/^(?:ci|infra|tool):/.test(technologyKeys.get(stack) ?? ''))).length;
   const result = { modules: moduleList, layers: [...layers].sort(), concerns: [...concerns].sort(), keys: [...keys].sort(),
     context: { scope: scopes, changedPaths: [...changedPaths].sort(), changedKeys: [...changedKeys].sort(), dependencyChanges,
-      manifestsChanged: [...changedPaths].some(file => /(?:^|\/)(?:package\.json|go\.mod|Cargo\.toml|pyproject\.toml|pom\.xml|build\.gradle(?:\.kts)?|[^/]+\.csproj|composer\.json|mix\.exs|[^/]+-lock\.(?:json|yaml)|Cargo\.lock|uv\.lock|yarn\.lock)$/.test(file)),
+      manifestsChanged: [...changedPaths].some(file => languageMarkers.has(posix.basename(file)) || /(?:^|\/)(?:package\.json|go\.mod|Cargo\.toml|pyproject\.toml|pom\.xml|build\.gradle(?:\.kts)?|[^/]+\.csproj|composer\.json|mix\.exs|[^/]+-lock\.(?:json|yaml)|Cargo\.lock|uv\.lock|yarn\.lock)$/.test(file)),
       architecture: appCount > 1 ? 'multi-module' : moduleList.length ? 'single-module' : 'unknown',
     },
   };

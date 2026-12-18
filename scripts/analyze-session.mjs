@@ -1,3 +1,4 @@
+import { requestedRange, mergeRanges, missingRanges } from '../skills/setup-agent-skills/scripts/read-ranges.mjs';
 import { readFileSync, realpathSync } from 'node:fs';
 import { basename, dirname } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -7,24 +8,6 @@ const readToolNames = new Set(['Read', 'read_file', 'view_file']);
 const editToolNames = new Set(['Edit', 'Write', 'MultiEdit', 'write_file', 'edit_file', 'replace', 'apply_patch', 'file_change']);
 const commandToolNames = new Set(['Bash', 'run_command', 'command_execution', 'shell']);
 const checkCommandPattern = /\b(?:test|check|lint|pytest|unittest|clippy|vet|vitest|jest|playwright)\b|make\s+check/i;
-
-function extractRange(input) {
-  if (!input || typeof input !== 'object') return null;
-  const start = input.start_line ?? input.StartLine ?? input.offset;
-  const end = input.end_line ?? input.EndLine;
-  const limit = input.limit;
-  if (typeof start === 'number' && typeof end === 'number') return [start, end];
-  if (typeof start === 'number' && typeof limit === 'number') return [start, start + limit - 1];
-  if (typeof start === 'number') return [start, Number.MAX_SAFE_INTEGER];
-  if (typeof limit === 'number') return [1, limit];
-  return null;
-}
-
-function covers(ranges, nextRange) {
-  if (!ranges.length) return false;
-  const [nStart, nEnd] = nextRange ?? [1, Number.MAX_SAFE_INTEGER];
-  return ranges.some(([eStart, eEnd]) => eStart <= nStart && eEnd >= nEnd);
-}
 
 function parseJsonLines(raw, filePath) {
   const trimmed = raw.trim();
@@ -76,6 +59,7 @@ function normalizeEvents(events, format) {
   const normalized = [];
   if (format === 'claude') {
     const toolResultLines = new Map();
+    const failed = new Set();
     for (const event of events) {
       const participant = event.agentId ?? event.parent_tool_use_id ?? 'main';
       if (event.message?.usage) {
@@ -89,12 +73,14 @@ function normalizeEvents(events, format) {
             : Array.isArray(block.content)
               ? block.content.map(c => c.text ?? '').join('\n')
               : '';
+          if (block.is_error || block.truncated) failed.add(block.tool_use_id);
           toolResultLines.set(block.tool_use_id, text ? text.split(/\r?\n/).length : 0);
         }
       }
     }
     for (const event of events) {
       const participant = event.agentId ?? event.parent_tool_use_id ?? 'main';
+      if (event.subtype === 'compact_boundary') normalized.push({ kind: 'compact', participant });
       const blocks = Array.isArray(event.message?.content) ? event.message.content : [];
       for (const block of blocks) {
         if (block?.type === 'tool_use') {
@@ -102,6 +88,7 @@ function normalizeEvents(events, format) {
             kind: 'tool',
             participant,
             name: block.name,
+            failed: failed.has(block.id),
             input: block.input ?? {},
             resultLines: toolResultLines.get(block.id) ?? Number(block.resultLines ?? 0),
           });
@@ -117,12 +104,18 @@ function normalizeEvents(events, format) {
       if (event.type === 'turn.completed' && event.usage) {
         normalized.push({ kind: 'usage', participant, usage: event.usage });
       }
+      if (event.type === 'context_compacted' || event.item?.type === 'context_compaction') {
+        normalized.push({ kind: 'compact', participant });
+        continue;
+      }
+      if (event.type === 'item.started' || event.type === 'item.updated') continue;
       const item = event.item ?? event;
       if (item?.type === 'command_execution') {
         normalized.push({
           kind: 'tool',
           participant,
           name: 'command_execution',
+          failed: item.exit_code != null && item.exit_code !== 0,
           input: { command: item.command ?? '' },
           resultLines: 0,
         });
@@ -140,6 +133,7 @@ function normalizeEvents(events, format) {
           participant,
           name: item.name ?? item.tool_name,
           input: item.arguments ?? item.tool_input ?? {},
+          failed: item.is_error || item.truncated || item.status === 'failed',
           resultLines: Number(item.resultLines ?? 0),
         });
       }
@@ -158,6 +152,7 @@ function normalizeEvents(events, format) {
         kind: 'tool',
         participant,
         name: call.name,
+        failed: event.is_error || event.truncated || call.error,
         input: call.args ?? call.input ?? {},
         resultLines: Number(call.resultLines ?? event.resultLines ?? 0),
       });
@@ -172,7 +167,7 @@ export function analyzeTranscript(filePath) {
   const format = detectFormat(events, filePath);
   const actions = normalizeEvents(events, format);
 
-  const participants = {};
+  const participants = Object.create(null);
   const ensureParticipant = id => {
     participants[id] ??= { input: 0, cached: 0, uncached: 0, output: 0, toolCalls: 0 };
     return participants[id];
@@ -183,9 +178,16 @@ export function analyzeTranscript(filePath) {
   let duplicateReads = 0;
   let unboundedReads = 0;
   let redundantChecks = 0;
-  let lastCheckCommand = null;
+  const lastChecks = new Map();
 
   for (const action of actions) {
+    if (action.kind === 'compact') {
+      for (const key of readState.keys()) {
+        if (JSON.parse(key)[0] === action.participant) readState.delete(key);
+      }
+      lastChecks.delete(action.participant);
+      continue;
+    }
     const p = ensureParticipant(action.participant);
     if (action.kind === 'usage') {
       addTokens(p, action.usage, format);
@@ -199,33 +201,29 @@ export function analyzeTranscript(filePath) {
       if (basename(targetPath) === 'SKILL.md') {
         loadedSkills.add(basename(dirname(targetPath)));
       }
-      const range = extractRange(input);
+      if (action.failed) continue;
+      const range = requestedRange(input);
       if (!range && (action.resultLines > 300 || Number(input.lines ?? 0) > 300)) {
         unboundedReads += 1;
       }
-      const prevRanges = readState.get(targetPath) ?? [];
-      if (covers(prevRanges, range)) {
-        duplicateReads += 1;
-      } else {
-        prevRanges.push(range ?? [1, Number.MAX_SAFE_INTEGER]);
-        readState.set(targetPath, prevRanges);
-      }
+      const key = JSON.stringify([action.participant, targetPath]);
+      const prevRanges = readState.get(key) ?? [];
+      const [start, end] = range ?? [1, Number.MAX_SAFE_INTEGER];
+      const delivered = [start, action.resultLines ? Math.min(end, start + action.resultLines - 1) : end];
+      if (!missingRanges(prevRanges, delivered).length) duplicateReads += 1;
+      readState.set(key, mergeRanges(prevRanges, delivered));
     } else if (editToolNames.has(action.name)) {
-      if (typeof targetPath === 'string' && targetPath) {
-        readState.delete(targetPath);
-      } else if (Array.isArray(input.changes)) {
-        for (const ch of input.changes) {
-          if (ch?.path) readState.delete(ch.path);
-        }
-      } else {
-        readState.clear();
+      const changed = targetPath ? [targetPath] : input.changes?.map(c => c.path).filter(Boolean);
+      for (const key of readState.keys()) {
+        if (!changed?.length || changed.includes(JSON.parse(key)[1])) readState.delete(key);
       }
-      lastCheckCommand = null;
+      lastChecks.clear();
     } else if (commandToolNames.has(action.name)) {
       const cmd = String(input.command ?? input.CommandLine ?? '').trim();
-      if (cmd && checkCommandPattern.test(cmd)) {
-        if (lastCheckCommand === cmd) redundantChecks += 1;
-        else lastCheckCommand = cmd;
+      if (action.failed) lastChecks.delete(action.participant);
+      else if (cmd && checkCommandPattern.test(cmd)) {
+        if (lastChecks.get(action.participant) === cmd) redundantChecks += 1;
+        else lastChecks.set(action.participant, cmd);
       }
     }
   }

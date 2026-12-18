@@ -116,13 +116,36 @@ test('analyze-session parses Codex and Gemini JSONL formats and rejects unknown 
   assert.equal(JSON.parse(cli.stdout).format, 'gemini');
 });
 
-test('evals/run.mjs --dry-run validates all 5 scenarios end-to-end', () => {
+test('evals/run.mjs --dry-run validates all 19 scenarios end-to-end', () => {
   const res = spawnSync(process.execPath, [evalRun, '--client', 'generic', '--scenario', 'all', '--dry-run'], {
     encoding: 'utf8',
   });
   assert.equal(res.status, 0, res.stderr + '\n' + res.stdout);
   const out = JSON.parse(res.stdout);
   assert.equal(out.allPassed, true);
-  assert.equal(out.results.length, 5);
-  assert.ok(out.results.every(r => r.failedBefore && r.passedAfter && r.accepted));
+  assert.equal(out.results.length, 19);
+  assert.equal(out.results.filter(r => r.rejectedWrong).length, 14);
+  assert.ok(out.results.every(r => r.failedBefore && r.rejectedExtra && r.rejectedStaged && r.passedAfter && r.accepted));
+});
+
+test('telemetry merges adjacent reads per participant and skips failed reads', t => {
+  const log = join(tempDir(t), 'reads.jsonl');
+  const read = (participant, offset, limit, is_error = false) => JSON.stringify({
+    tool: 'read_file', participant, args: { path: 'api', offset, limit }, is_error,
+  });
+  writeFileSync(log, [read('a',1,5),read('a',6,5),read('a',3,6),read('b',1,10,true),read('b',1,10)].join('\n'));
+  assert.equal(analyzeTranscript(log).waste.duplicateReads, 1);
+});
+
+test('compaction invalidates duplicate-read estimates and command starts are not completions', t => {
+  const log = join(tempDir(t), 'codex.jsonl');
+  const read = { type: 'item.completed', item: { tool_name: 'Read', tool_input: { path: 'a' } } };
+  const command = { type: 'command_execution', command: 'go test ./...' };
+  writeFileSync(log, [read, { type: 'context_compacted' }, read,
+    { type: 'item.started', item: command }, { type: 'item.completed', item: command },
+  ].map(event => JSON.stringify(event)).join('\n'));
+  const report = analyzeTranscript(log);
+  assert.equal(report.tokens.toolCalls, 3);
+  assert.equal(report.waste.duplicateReads, 0);
+  assert.equal(report.waste.redundantChecks, 0);
 });
