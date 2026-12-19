@@ -116,15 +116,16 @@ test('analyze-session parses Codex and Gemini JSONL formats and rejects unknown 
   assert.equal(JSON.parse(cli.stdout).format, 'gemini');
 });
 
-test('evals/run.mjs --dry-run validates all 19 scenarios end-to-end', () => {
+test('evals/run.mjs --dry-run validates all scenarios end-to-end', () => {
   const res = spawnSync(process.execPath, [evalRun, '--client', 'generic', '--scenario', 'all', '--dry-run'], {
     encoding: 'utf8',
   });
   assert.equal(res.status, 0, res.stderr + '\n' + res.stdout);
   const out = JSON.parse(res.stdout);
   assert.equal(out.allPassed, true);
-  assert.equal(out.results.length, 19);
-  assert.equal(out.results.filter(r => r.rejectedWrong).length, 14);
+  assert.equal(out.results.length, 22);
+  assert.equal(out.results.filter(r => r.rejectedWrong).length, 17);
+  assert.deepEqual(out.results.find(r => r.scenario === 'module-series').steps.map(s => s.accepted), [true,true,true]);
   assert.ok(out.results.every(r => r.failedBefore && r.rejectedExtra && r.rejectedStaged && r.passedAfter && r.accepted));
 });
 
@@ -148,4 +149,14 @@ test('compaction invalidates duplicate-read estimates and command starts are not
   assert.equal(report.tokens.toolCalls, 3);
   assert.equal(report.waste.duplicateReads, 0);
   assert.equal(report.waste.redundantChecks, 0);
+});
+
+test('reports consecutive failures without exposing identifiers or command data', t => {
+  const log = join(tempDir(t), 'secret-file.json');
+  const failure = { tool:'shell', participant:'secret-id', args:{command:'check secret-command'}, is_error:true };
+  writeFileSync(log,JSON.stringify([failure,failure,{tool:'Read',args:{path:'secret-skill/SKILL.md'}}]));
+  const cli = spawnSync(process.execPath,[analyzeCli,'--json',log],{encoding:'utf8'});
+  assert.equal(cli.status,0,cli.stderr);
+  assert.doesNotMatch(cli.stdout,/secret/);
+  assert.equal(JSON.parse(cli.stdout).observations.failureLoops,1);
 });

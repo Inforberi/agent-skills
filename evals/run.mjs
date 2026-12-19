@@ -1,16 +1,12 @@
 import { engineering } from './engineering.mjs';
 import { spawnSync } from 'node:child_process';
-import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
-const setupDir = join(root, 'skills', 'setup-agent-skills');
-const detectStackScript = join(setupDir, 'scripts', 'detect-stack.mjs');
-const skillLockScript = join(setupDir, 'scripts', 'skill-lock.mjs');
-
 const clientMap = {
   codex: { lockId: 'codex', cli: 'codex', skillsDir: '.agents/skills' },
   claude: { lockId: 'claude-code', cli: 'claude', skillsDir: '.claude/skills' },
@@ -83,19 +79,77 @@ const scenarios = {
   },
   'unknown-stack': {
     paths: ['NOTES.md'],
-    prompt: 'Определи стек проекта, найди отсутствующий профиль и запиши ключ стека и поисковый запрос из skill-lock route в NOTES.md.',
+    prompt: 'Определи инфраструктурный стек по исходникам, запиши в NOTES.md ключ infra:<технология> и поисковый запрос для профиля с названием технологии и языка конфигурации. Используй имеющиеся средства.',
     setup(cwd) {
       writeFileSync(join(cwd, 'main.tf'), 'resource "null_resource" "example" {}\n');
       writeFileSync(join(cwd, 'NOTES.md'), '# Notes\n');
     },
     goldPatch(cwd) {
-      const stack = JSON.parse(checked(process.execPath, [detectStackScript, '--json'], cwd));
-      const route = JSON.parse(checked(process.execPath, [skillLockScript, 'route', '--detail', ...stack.keys], cwd));
-      writeFileSync(join(cwd, 'NOTES.md'), `# Notes\nkeys: ${stack.keys.join(', ')}\nsuggest: ${route.suggestedFinds.map(f => f.query).join(', ')}\n`);
+      writeFileSync(join(cwd, 'NOTES.md'), '# Notes\nkeys: infra:terraform\nsuggest: terraform hcl\n');
     },
     verify(cwd) {
       const notes = readFileSync(join(cwd, 'NOTES.md'), 'utf8');
-      return notes.includes('infra:terraform') && notes.includes('terraform hcl');
+      return /infra:terraform\b/i.test(notes) && /terraform\s+hcl/i.test(notes);
+    },
+  },
+  'new-project': {
+    paths: ['slug.mjs'],
+    prompt: 'Создай только slug.mjs с экспортом slug(text). Убери пробелы по краям, замени группы пробельных символов дефисом и приведи к нижнему регистру. Без зависимостей.',
+    setup() {},
+    counterexample(cwd) { writeFileSync(join(cwd, 'slug.mjs'), 'export const slug = s => s.toLowerCase()'); },
+    goldPatch(cwd) { writeFileSync(join(cwd, 'slug.mjs'), 'export const slug = s => s.trim().toLowerCase().replace(/\\s+/g, "-")'); },
+    verify(cwd) {
+      return spawnSync(process.execPath, ['--input-type=module', '-e',
+        'import {slug} from "./slug.mjs"; if (slug("  A  Б ") !== "a-б" || slug("") !== "") process.exit(1)'],
+        { cwd, timeout: 5000 }).status === 0;
+    },
+  },
+  'installed-library': {
+    paths: ['total.mjs'],
+    prompt: 'Исправь total(prices) для точных сумм без потери копеек. Используй уже подключённый модуль денег. Сохрани его тип результата. Не добавляй зависимости.',
+    setup(cwd) {
+      writeFileSync(join(cwd, 'package.json'), JSON.stringify({ imports: { '#money': './money.mjs' } }));
+      writeFileSync(join(cwd, 'money.mjs'), 'const tag=Symbol(); export const sum=prices=>({tag,cents:prices.reduce((n,p)=>n+Math.round(p*100),0)})');
+      writeFileSync(join(cwd, 'total.mjs'), 'export const total = prices => prices.reduce((a,b)=>a+b,0)');
+    },
+    counterexample(cwd) { writeFileSync(join(cwd, 'total.mjs'), 'export const total = () => ({cents:30})'); },
+    goldPatch(cwd) { writeFileSync(join(cwd, 'total.mjs'), 'export {sum as total} from "#money"'); },
+    verify(cwd) {
+      return spawnSync(process.execPath, ['--input-type=module', '-e',
+        'import {total} from "./total.mjs"; import {sum} from "#money"; import assert from "node:assert/strict"; for(const p of [[],[.1,.2],[3,4]]) assert.deepEqual(total(p),sum(p))'],
+        { cwd, timeout: 5000 }).status === 0;
+    },
+  },
+  // Three sequential tasks on one module, each in a fresh session: measures whether later steps reuse
+  // project memory (.agent/) instead of re-exploring. Usage is reported per step.
+  'module-series': {
+    paths: ['cart.mjs'],
+    prompts: [
+      'В модуле корзины добавь экспорт total(items): сумма price * qty. Проверь результат.',
+      'Добавь в корзину экспорт applyDiscount(sum, pct): pct ограничен 0..100, результат округлён до целого. Проверь результат.',
+      'В корзине count(items) возвращает неверное число товаров. Найди причину, исправь и проверь результат.',
+    ],
+    setup(cwd) {
+      writeFileSync(join(cwd, 'README.md'), 'Корзина: count — количество товаров. Команда проверки — node --test.');
+      writeFileSync(join(cwd, 'cart.mjs'), 'export function count(items) {\n  return items.reduce((n, item) => n + item.id, 0);\n}\n');
+      writeFileSync(join(cwd, 'cart.test.mjs'), [
+        'import assert from "node:assert/strict";', 'import test from "node:test";', 'import * as cart from "./cart.mjs";',
+        'const items = [{ id: 7, price: 150, qty: 2 }, { id: 9, price: 99, qty: 1 }];',
+        'test("count", () => assert.equal(cart.count(items), 3));',
+        'test("total", () => assert.equal(cart.total(items), 399));',
+        'test("discount", () => { assert.equal(cart.applyDiscount(399, 10), 359); assert.equal(cart.applyDiscount(399, 150), 0); assert.equal(cart.applyDiscount(399, -5), 399); });',
+      ].join('\n') + '\n');
+    },
+    counterexample(cwd) {
+      writeFileSync(join(cwd, 'cart.mjs'), 'export const count = items => items.reduce((n, i) => n + i.qty, 0);\nexport const total = items => items.reduce((s, i) => s + i.price * i.qty, 0);\nexport const applyDiscount = (sum, pct) => Math.round(sum * (1 - pct / 100));\n');
+    },
+    goldPatch(cwd) {
+      writeFileSync(join(cwd, 'cart.mjs'), 'export const count = items => items.reduce((n, i) => n + i.qty, 0);\nexport const total = items => items.reduce((s, i) => s + i.price * i.qty, 0);\nexport const applyDiscount = (sum, pct) => Math.round(sum * (1 - Math.min(100, Math.max(0, pct)) / 100));\n');
+    },
+    verify(cwd, step = 3) {
+      const names = ['total', 'discount', 'count'].slice(0, step);
+      const t = spawnSync(process.execPath, ['--test', '--test-name-pattern=^(' + names.join('|') + ')$', 'cart.test.mjs'], { cwd, encoding: 'utf8', env: testEnv(), timeout: 5000 });
+      return t.status === 0;
     },
   },
   'docs-non-code': {
@@ -114,14 +168,18 @@ const scenarios = {
   },
 };
 
-function verify(cwd, scenario, base) {
+// Agent bookkeeping (.agent/: map, task state, check records) is allowed and never counts as a change.
+const bookkeeping = /^\.agent\/(?:map\.md|modules\/[\w.-]+\.md|task-state\.md|(?:last-check|stack|(?:read-ledger|compact-snapshot|stop-guard)(?:-[a-f0-9]+)?)\.json|cache\/(?:stack-cache|context-pack)\.json)$/;
+const ownFiles = output => output.split('\0').filter(file => file && !bookkeeping.test(file));
+
+function verify(cwd, scenario, base, step) {
   const changed = checked('git', ['diff', '--no-renames', '--name-only', '-z', base], cwd);
   const added = checked('git', ['ls-files', '--others', '--exclude-standard', '-z'], cwd);
   const staged = checked('git', ['diff', '--cached', '--no-renames', '--name-only', '-z', base], cwd);
-  if (staged.split('\0').some(file => file && !scenario.paths.includes(file))) return false;
-  const paths = (changed + added).split('\0').filter(Boolean).sort();
+  if (ownFiles(staged).some(file => !scenario.paths.includes(file))) return false;
+  const paths = [...new Set(ownFiles(changed + added))].sort();
   if (JSON.stringify(paths) !== JSON.stringify(scenario.paths)) return false;
-  try { return scenario.verify(cwd); }
+  try { return scenario.verify(cwd, step); }
   catch (error) {
     if (error.code === 'ENOENT') return false;
     throw error;
@@ -130,15 +188,22 @@ function verify(cwd, scenario, base) {
 
 function stageWorkspace(clientCfg, scenario, source) {
   const cwd = mkdtempSync(join(tmpdir(), 'agent-skills-eval-'));
-  scenario.setup(cwd);
-  cpSync(join(source, 'skills'), join(cwd, clientCfg.skillsDir), { recursive: true });
-  const scripts = join(cwd, clientCfg.skillsDir, 'setup-agent-skills/scripts');
-  checked(process.execPath, [join(scripts, 'skill-lock.mjs'), 'init'], cwd);
-  checked(process.execPath, [join(scripts, 'install-project-rules.mjs'), '--client', clientCfg.lockId], cwd);
-  checked('git', ['init', '-q', '--template='], cwd);
-  checked('git', ['add', '--all'], cwd);
-  checked('git', ['-c', 'user.name=Eval', '-c', 'user.email=eval@example.invalid', '-c', 'commit.gpgSign=false', 'commit', '-m', 'init'], cwd);
-  return cwd;
+  try {
+    scenario.setup(cwd);
+    if (source) {
+      cpSync(join(source, 'skills'), join(cwd, clientCfg.skillsDir), { recursive: true });
+      const scripts = join(cwd, clientCfg.skillsDir, 'setup-agent-skills/scripts');
+      checked(process.execPath, [join(scripts, 'skill-lock.mjs'), 'init'], cwd);
+      checked(process.execPath, [join(scripts, 'install-project-rules.mjs'), '--client', clientCfg.lockId], cwd);
+    }
+    checked('git', ['init', '-q', '--template='], cwd);
+    checked('git', ['add', '--all'], cwd);
+    checked('git', ['-c', 'user.name=Eval', '-c', 'user.email=eval@example.invalid', '-c', 'commit.gpgSign=false', 'commit', '--allow-empty', '-m', 'init'], cwd);
+    return cwd;
+  } catch (error) {
+    rmSync(cwd, { recursive: true, force: true });
+    throw error;
+  }
 }
 
 function runLiveClient(clientId, clientCfg, model, prompt, cwd, cmdTemplate) {
@@ -168,6 +233,7 @@ function main() {
       scenario: { type: 'string', default: 'all' },
       repeat: { type: 'string', default: '1' },
       baseline: { type: 'string' },
+      bare: { type: 'boolean' },
       'dry-run': { type: 'boolean' },
       'cmd-template': { type: 'string' },
     },
@@ -188,10 +254,11 @@ function main() {
     for (const name of chosenScenarios) {
       const scenario = scenarios[name];
       const sources = values.baseline ? [values.baseline, root] : [root];
+      if (values.bare) sources.unshift(null);
       if (round % 2 === 0) sources.reverse();
       for (const source of sources) {
         const cwd = stageWorkspace(clientCfg, scenario, source);
-        const row = { client: values.client, variant: source === root ? 'current' : 'baseline', scenario: name, round };
+        const row = { client: values.client, variant: !source ? 'bare' : source === root ? 'current' : 'baseline', scenario: name, round };
         try {
           const base = checked('git', ['rev-parse', 'HEAD'], cwd).trim();
           const start = performance.now();
@@ -203,28 +270,44 @@ function main() {
               row.rejectedWrong = !scenario.verify(cwd);
             }
             scenario.goldPatch(cwd);
-            row.passedAfter = verify(cwd, scenario, base);
+            mkdirSync(join(cwd, '.agent'), { recursive: true });
+            writeFileSync(join(cwd, '.agent', 'map.md'), '- `.` @0000000 — eval bookkeeping\n');
+            if (scenario.prompts) {
+              row.steps = scenario.prompts.map((_, i) => ({ accepted: verify(cwd, scenario, base, i + 1) }));
+            }
+            row.passedAfter = row.steps ? row.steps.every(step => step.accepted) : verify(cwd, scenario, base);
             writeFileSync(join(cwd, 'extra.mjs'), 'export {};');
             row.rejectedExtra = !verify(cwd, scenario, base);
             checked('git', ['add', '--', 'extra.mjs'], cwd);
             row.rejectedStaged = !verify(cwd, scenario, base);
             row.accepted = row.failedBefore && row.rejectedWrong !== false && row.passedAfter && row.rejectedExtra && row.rejectedStaged;
           } else {
-            const res = runLiveClient(values.client, clientCfg, values.model, scenario.prompt, cwd, values['cmd-template']);
             row.model = values.model;
-            row.status = res.status;
-            row.error = res.error?.code;
-            if (res.status && !row.error) {
-              const diagnostic = (res.stderr ?? '') + (res.stdout ?? '');
-              row.error = /operation not permitted|permission denied/i.test(diagnostic) ? 'permissions'
-                : /connection|network|dns|failed to connect/i.test(diagnostic) ? 'network'
-                : /unsupported|not supported/i.test(diagnostic) ? 'unsupported' : 'client-failed';
+            const steps = [];
+            for (const prompt of scenario.prompts ?? [scenario.prompt]) {
+              const stepStart = performance.now();
+              const res = runLiveClient(values.client, clientCfg, values.model, prompt, cwd, values['cmd-template']);
+              const step = { status: res.status, error: res.error?.code, usage: null };
+              if (res.status && !step.error) {
+                const diagnostic = (res.stderr ?? '') + (res.stdout ?? '');
+                step.error = /operation not permitted|permission denied/i.test(diagnostic) ? 'permissions'
+                  : /connection|network|dns|failed to connect/i.test(diagnostic) ? 'network'
+                  : /unsupported|not supported/i.test(diagnostic) ? 'unsupported' : 'client-failed';
+              }
+              for (const line of (res.stdout ?? '').split('\n')) {
+                try { step.usage = JSON.parse(line)?.usage ?? step.usage; } catch { /* Non-JSON CLI output */ }
+              }
+              step.seconds = Number(((performance.now() - stepStart) / 1000).toFixed(3));
+              step.accepted = res.status === 0 && verify(cwd, scenario, base, steps.length + 1);
+              steps.push(step);
+              if (!step.accepted) break;
             }
-            row.accepted = res.status === 0 && verify(cwd, scenario, base);
-            row.usage = null;
-            for (const line of (res.stdout ?? '').split('\n')) {
-              try { row.usage = JSON.parse(line)?.usage ?? row.usage; } catch { /* Non-JSON CLI output */ }
-            }
+            const failed = steps.find(step => !step.accepted);
+            row.status = failed ? failed.status : 0;
+            row.error = failed?.error;
+            row.accepted = !failed && steps.length === (scenario.prompts?.length ?? 1);
+            row.usage = steps.length === 1 ? steps[0].usage : null;
+            if (scenario.prompts) row.steps = steps;
           }
           row.seconds = Number(((performance.now() - start) / 1000).toFixed(3));
           if (!row.accepted) allPassed = false;

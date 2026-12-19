@@ -179,6 +179,13 @@ export function analyzeTranscript(filePath) {
   let unboundedReads = 0;
   let redundantChecks = 0;
   const lastChecks = new Map();
+  const lastCommands = new Map();
+  const filesRead = new Set();
+  const editedDocs = new Set();
+  const skills = new Map();
+  let repeatedCommands = 0;
+  let failureLoops = 0;
+  let failedCalls = 0;
 
   for (const action of actions) {
     if (action.kind === 'compact') {
@@ -186,6 +193,7 @@ export function analyzeTranscript(filePath) {
         if (JSON.parse(key)[0] === action.participant) readState.delete(key);
       }
       lastChecks.delete(action.participant);
+      lastCommands.delete(action.participant);
       continue;
     }
     const p = ensureParticipant(action.participant);
@@ -194,14 +202,18 @@ export function analyzeTranscript(filePath) {
       continue;
     }
     p.toolCalls += 1;
+    if (action.failed) failedCalls += 1;
     const input = action.input ?? {};
     const targetPath = input.file_path ?? input.path ?? input.Path ?? input.target_file;
 
     if (readToolNames.has(action.name) && typeof targetPath === 'string' && targetPath) {
-      if (basename(targetPath) === 'SKILL.md') {
-        loadedSkills.add(basename(dirname(targetPath)));
-      }
       if (action.failed) continue;
+      filesRead.add(targetPath);
+      if (basename(targetPath) === 'SKILL.md') {
+        const skill = basename(dirname(targetPath));
+        loadedSkills.add(skill);
+        skills.set(skill, (skills.get(skill) ?? 0) + 1);
+      }
       const range = requestedRange(input);
       if (!range && (action.resultLines > 300 || Number(input.lines ?? 0) > 300)) {
         unboundedReads += 1;
@@ -217,10 +229,18 @@ export function analyzeTranscript(filePath) {
       for (const key of readState.keys()) {
         if (!changed?.length || changed.includes(JSON.parse(key)[1])) readState.delete(key);
       }
+      for (const file of changed ?? []) if (/\.md$/i.test(file) && !file.includes('.agent/')) editedDocs.add(file);
       lastChecks.clear();
+      lastCommands.clear();
     } else if (commandToolNames.has(action.name)) {
       const cmd = String(input.command ?? input.CommandLine ?? '').trim();
-      if (action.failed) lastChecks.delete(action.participant);
+      const previous = lastCommands.get(action.participant);
+      if (cmd && previous?.cmd === cmd) {
+        repeatedCommands++;
+        if (previous.failed && action.failed) failureLoops++;
+      }
+      lastCommands.set(action.participant, { cmd, failed: action.failed });
+      if (action.failed || !checkCommandPattern.test(cmd)) lastChecks.delete(action.participant);
       else if (cmd && checkCommandPattern.test(cmd)) {
         if (lastChecks.get(action.participant) === cmd) redundantChecks += 1;
         else lastChecks.set(action.participant, cmd);
@@ -238,7 +258,11 @@ export function analyzeTranscript(filePath) {
   }
 
   return {
-    file: filePath,
+    observations: {
+      distinctReadFiles: filesRead.size, editedDocuments: editedDocs.size, failedCalls,
+      repeatedCommands, failureLoops, repeatedSkillReads: [...skills.values()].reduce((n, count) => n + count - 1, 0),
+      participants: Object.keys(participants).length,
+    },
     format,
     tokens: total,
     participants,
@@ -260,18 +284,25 @@ if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.ar
     if (!positionals.length) {
       throw new Error('Usage: node scripts/analyze-session.mjs [--json] <transcript-path>...');
     }
-    const reports = positionals.map(path => analyzeTranscript(path));
+    // Never echo raw paths, participant IDs, commands or free-form tool inputs in CLI reports.
+    const reports = positionals.map((path, i) => {
+      const report = analyzeTranscript(path);
+      report.file = 'session-' + (i + 1);
+      report.participants = Object.fromEntries(Object.values(report.participants).map((stats, j) => ['participant-' + (j + 1), stats]));
+      report.loadedSkills = report.loadedSkills.map((_, j) => 'skill-' + (j + 1));
+      return report;
+    });
     if (values.json) {
       console.log(JSON.stringify(reports.length === 1 ? reports[0] : reports, null, 2));
     } else {
       for (const r of reports) {
         console.log(
-          `${r.file} [${r.format}]: in=${r.tokens.input} (cached=${r.tokens.cached}, uncached=${r.tokens.uncached}), out=${r.tokens.output}, calls=${r.tokens.toolCalls} | waste: dupReads=${r.waste.duplicateReads}, unbounded=${r.waste.unboundedReads}, redundantChecks=${r.waste.redundantChecks} | skills=${r.loadedSkills.join(',') || 'none'}`
+          `${r.file} [${r.format}]: in=${r.tokens.input} (cached=${r.tokens.cached}, uncached=${r.tokens.uncached}), out=${r.tokens.output}, calls=${r.tokens.toolCalls} | waste: dupReads=${r.waste.duplicateReads}, unbounded=${r.waste.unboundedReads}, redundantChecks=${r.waste.redundantChecks} | files=${r.observations.distinctReadFiles}, loops=${r.observations.failureLoops}, repeated=${r.observations.repeatedCommands}, skills=${r.loadedSkills.length}`
         );
       }
     }
   } catch (error) {
-    console.error(`analyze-session: ${error.message}`);
+    console.error('analyze-session: ' + (error.code ?? 'unsupported transcript or arguments'));
     process.exitCode = 1;
   }
 }
