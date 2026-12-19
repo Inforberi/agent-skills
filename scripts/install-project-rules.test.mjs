@@ -158,3 +158,16 @@ test('rolls back after a failure publishing the second file', t => {
   assert.equal(read(claude), 'Local Claude rule\n');
   assert.equal(existsSync(join(dir, '.agent-skills-install.lock')), false);
 });
+
+test('remove preserves unowned imports and text outside managed markers', t => {
+  const { dir, agents, claude, run } = fixture(t);
+  writeFileSync(agents, 'Original\n\n' + block('\n') + '\nTail\n');
+  writeFileSync(claude, '@AGENTS.md\n');
+  assert.equal(run().status, 0);
+  for (let i=0; i<2; i++) {
+    const result = spawnSync(process.execPath,[script,'--remove','--claude-import'],{cwd:dir,encoding:'utf8'});
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(read(agents),'Original\n\nTail\n');
+    assert.equal(read(claude),'@AGENTS.md\n');
+  }
+});

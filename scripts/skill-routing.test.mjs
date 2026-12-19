@@ -248,10 +248,18 @@ test('doctor verifies installed provenance and update preserves local changes', 
   const updated = target.run('skill-lock', ['update', ...args], { env });
   assert.equal(updated.status, 0, updated.stderr);
   assert.equal(target.run('skill-lock', ['doctor', ...args]).status, 0);
+  const again = target.run('skill-lock', ['install', '--dry-run', ...args]);
+  assert.deepEqual(JSON.parse(again.stdout), []);
   writeFileSync(join(directory, 'SKILL.md'), content + 'Local edit\n');
   const blocked = target.run('skill-lock', ['update', '--dry-run', ...args]);
   assert.equal(blocked.status, 1);
   assert.match(blocked.stderr, /product-ui \(modified\)/);
+  assert.equal(target.run('skill-lock', ['remove', ...args]).status, 1);
+  writeFileSync(join(directory, 'SKILL.md'), content);
+  const removal = target.run('skill-lock', ['remove', ...args]);
+  assert.equal(removal.status, 0, removal.stderr);
+  assert.equal(existsSync(directory), false);
+  assert.equal(readFileSync(join(target.cwd, JSON.parse(removal.stdout).backup,'product-ui','SKILL.md'),'utf8'),content);
 });
 
 test('doctor reports approved installations that disappeared from disk', t => {

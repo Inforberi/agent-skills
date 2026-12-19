@@ -5,6 +5,7 @@
     {"name":"deliver-feature","source":"bundle","revision":"bundle","license":"LicenseRef-Repository","maxTokens":700,"keys":[]},
     {"name":"execute-task","source":"bundle","revision":"bundle","license":"LicenseRef-Repository","maxTokens":300,"keys":["task:execute"]},
     {"name":"scout","source":"bundle","revision":"bundle","license":"LicenseRef-Repository","maxTokens":200,"keys":["task:scout"]},
+    {"name":"grilling","source":"bundle","revision":"bundle","license":"MIT","maxTokens":500,"keys":["task:grill"]},
     {"name":"code-review","source":"bundle","revision":"bundle","license":"LicenseRef-Repository","maxTokens":250,"keys":["task:review"]},
     {"name":"ponytail","source":"bundle","revision":"bundle","license":"MIT","maxTokens":777,"keys":[]},
     {"name":"go-backend","source":"bundle","revision":"bundle","license":"LicenseRef-Repository","maxTokens":700,"keys":["lang:go"]},
@@ -16,6 +17,7 @@
     {"name":"design-from-brief","source":"bundle","revision":"bundle","license":"LicenseRef-Repository","maxTokens":700,"keys":["task:design-from-brief"]},
     {"name":"build-from-design","source":"bundle","revision":"bundle","license":"LicenseRef-Repository","maxTokens":700,"keys":["task:build-from-design"],"requires":["unslop"]},
     {"name":"openpencil-workflow","source":"bundle","revision":"bundle","license":"LicenseRef-Repository","maxTokens":700,"keys":["tool:openpencil"]},
+    {"name":"visual-assets","source":"bundle","revision":"bundle","license":"LicenseRef-Repository","maxTokens":550,"keys":["task:visual-assets"]},
     {"name":"unslop","source":"https://github.com/heydamir/unslop","revision":"620163eedb3529d9cd23a3994ed8d287d06f760d","license":"CC-BY-4.0","maxTokens":8000,"keys":["task:build-from-design","task:mockup"]}
   ]
 }

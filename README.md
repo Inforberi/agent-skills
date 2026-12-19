@@ -2,10 +2,10 @@
 
 Универсальный клиентонезависимый набор скиллов и Node.js-скриптов (Node.js 22.20+, без сторонних npm-зависимостей) для любых ИИ-агентов разработки.
 
-Набор решает четыре задачи без потери качества кода:
+Начните с результата и соглашений проекта. Для локальной задачи достаточно ближайшего примера и проверки по риску. Для общего контракта проследите [потребителей](skills/deliver-feature/references/impact-analysis.md). [Переиспользуйте](skills/deliver-feature/references/capabilities.md) готовое, собирайте из компонентов. Предлагайте библиотеку, когда она упрощает разработку и поддержку. Новые тесты, документы и архитектурные изменения зависят от задачи и требований проекта.
 
 - **Независимость от клиента и модели.** Работает в Codex, Claude Code, Gemini CLI, Antigravity, Cursor, GitHub Copilot, OpenCode и любом другом клиенте через единый реестр [clients.json](skills/setup-agent-skills/assets/clients.json).
-- **Оркестратор и младшие модели.** Сильная модель (`orchestrator`) проектирует и принимает работу, а поиск и механические правки уходят более дешёвым моделям (`scout`, `executor`) по уровням из `.agent/models.json`.
+- **Делегирование по необходимости.** Используйте доступные модели из `.agent/models.json` при разрешении и реальной выгоде.
 - **Экономия токенов без урезания качества.** Поиск до чтения, точечные диапазоны строк, учёт уже доступных строк, компактные пакеты контекста и тихие команды проверки.
 - **Умный подбор и безопасный поиск скиллов.** Нужные профили подключаются по стеку и запросу через `skills.lock`, а недостающие ищутся у доверенных авторов и закрепляются по полному 40-символьному SHA.
 
@@ -49,9 +49,9 @@ npx --yes skills@1.7.4 add "https://github.com/Inforberi/agent-skills.git#${REVI
 
 Если пользователь попросил подключить набор к проекту, выполни эти шаги по порядку:
 
-1. **Определи клиент и модели.** Запусти `detect-client.mjs --write` из корня проекта. Перечисли пользователю и запиши в `.agent/models.json` (`--models orchestrator=...,executor=...,scout=...,reviewer=...`) только реально доступные в текущем клиенте модели; не выдумывай имена моделей.
+1. **Определи клиент и модели.** Сверь проектные инструкции и `detect-client.mjs`. Сохраняй через `--write` и `--models` только необходимые настройки подтверждённых моделей.
 2. **Определи стек и проверки.** Запусти `detect-stack.mjs --write` — скрипт сохранит `.agent/stack.json` с языками, фреймворками, командами проверки и рисками.
-3. **Инициализируй и подбери скиллы.** Выполни `skill-lock.mjs init` и `skill-lock.mjs route --query "<запрос>" --detail <ключи из stack.json>`. Для незакрытых ключей предложи кандидатов через `skill-lock.mjs find "<запрос>"` и добавь одобренные через `approve`.
+3. **Инициализируй и подбери скиллы.** Выполни `skill-lock.mjs init` и `skill-lock.mjs route --query "<запрос>" --detail <ключи из stack.json>`. Сначала проверь уже доступные профили и инструменты. Для нужных незакрытых ключей предложи кандидатов через `skill-lock.mjs find "<запрос>"` и добавь одобренные через `approve`.
 4. **Установи скиллы и правила.** Установи профили из закреплённого 40-символьного SHA (`skill-lock.mjs install --agent <client> --revision "$REVISION" ...`), проверь через `doctor` и запиши управляемый блок правил командой `install-project-rules.mjs --client <client>`.
 5. **Соблюдай границы разрешений.** Не включай хуки и автоодобрение скиллов без явного согласия пользователя. В итоге назови выбранный клиент, установленные скиллы, SHA ревизии и обновлённый файл инструкций.
 
@@ -66,6 +66,7 @@ npx --yes skills@1.7.4 add "https://github.com/Inforberi/agent-skills.git#${REVI
 | Настройка и процесс | [`setup-agent-skills`](skills/setup-agent-skills/SKILL.md) | Подключает набор к проекту, определяет клиент/стек, ставит и обновляет скиллы. |
 | Настройка и процесс | [`deliver-feature`](skills/deliver-feature/SKILL.md) | Ведёт сложные задачи, отладку неизвестных сбоев, делегирование и приёмку по diff. |
 | Настройка и процесс | [`ponytail`](skills/ponytail/SKILL.md) | Режим минимально достаточного изменения без лишних абстракций (MIT). |
+| Настройка и процесс | [`grilling`](skills/grilling/SKILL.md) | Допрос по плану раундами вопросов с рекомендуемыми ответами до общего понимания; глоссарий и ADR по запросу (MIT, адаптация mattpocock/skills). |
 | Роли субагентов | [`execute-task`](skills/execute-task/SKILL.md) | Строгий протокол для `executor`: читать только указанные диапазоны и отвечать в ≤ 10 строк. |
 | Роли субагентов | [`scout`](skills/scout/SKILL.md) | Протокол поиска только на чтение: возвращает `path:start-end` без содержимого файлов. |
 | Роли субагентов | [`code-review`](skills/code-review/SKILL.md) | Протокол для `reviewer`: независимая проверка `git diff`, контрактов и рисков в ≤ 15 строк. |
@@ -73,6 +74,7 @@ npx --yes skills@1.7.4 add "https://github.com/Inforberi/agent-skills.git#${REVI
 | Бэкенд и базы данных | [`postgresql`](skills/postgresql/SKILL.md) | SQL-запросы, транзакции, изоляция, блокировки, RLS и миграции PostgreSQL. |
 | Веб-фреймворки | [`nextjs`](skills/nextjs/SKILL.md) | Маршруты, серверные границы, рендеринг и кеширование в Next.js. |
 | Веб-фреймворки | [`sveltekit`](skills/sveltekit/SKILL.md) | Маршруты, загрузка данных и формы в SvelteKit. |
+| UI и дизайн | [`visual-assets`](skills/visual-assets/SKILL.md) | Подготовка изображений, иллюстраций и адаптивных вариантов. |
 | UI и дизайн | [`product-ui`](skills/product-ui/SKILL.md) | Веб-экраны, состояния, UX-тексты и автопроверка нарушений (`check-ui.mjs`). |
 | UI и дизайн | [`design-system`](skills/design-system/SKILL.md) | Темизация, дизайн-токены, типографика, отступы и базовые компоненты. |
 | UI и дизайн | [`design-from-brief`](skills/design-from-brief/SKILL.md) | Проектирование экрана или потока по задаче без готового макета. |
@@ -87,10 +89,12 @@ npx --yes skills@1.7.4 add "https://github.com/Inforberi/agent-skills.git#${REVI
 | [`detect-client.mjs`](skills/setup-agent-skills/scripts/detect-client.mjs) | Определяет клиент и записывает `.agent/client.json` и `.agent/models.json`. | `node .../detect-client.mjs --write` |
 | [`detect-stack.mjs`](skills/setup-agent-skills/scripts/detect-stack.mjs) | Определяет стек, команды проверок, риски по diff и кеширует сводку. | `node .../detect-stack.mjs --write` |
 | [`install-project-rules.mjs`](skills/setup-agent-skills/scripts/install-project-rules.mjs) | Безопасно записывает управляемый блок правил и импорты для выбранных клиентов. | `node .../install-project-rules.mjs --client <id>` |
-| [`skill-lock.mjs`](skills/setup-agent-skills/scripts/skill-lock.mjs) | Управляет `skills.lock`: `init`, `route`, `find`, `approve`, `install`, `doctor`, `update`. | `node .../skill-lock.mjs route --query "..." --detail` |
+| [`skill-lock.mjs`](skills/setup-agent-skills/scripts/skill-lock.mjs) | Управляет `skills.lock`: `init`, `route`, `find`, `approve`, `install`, `doctor`, `update`, [удаление](skills/setup-agent-skills/references/installation.md). | `node .../skill-lock.mjs route --query "..." --detail` |
 | [`context-pack.mjs`](skills/setup-agent-skills/scripts/context-pack.mjs) | Вырезает нужные строки/`#Symbol`/сигнатуры, ищет тесты и собирает карточку поручения. | `node .../context-pack.mjs --card --goal "..." file#Sym` |
-| [`quiet-run.mjs`](skills/setup-agent-skills/scripts/quiet-run.mjs) | Запускает проверку тихо: одна строка при успехе, первая распознанная ошибка и конец вывода при сбое. | `node .../quiet-run.mjs -- npm test` |
-| [`project-hook.mjs`](skills/setup-agent-skills/scripts/project-hook.mjs) | Единый обработчик хуков `session`, `before-read` и `after-edit`/`after-file-edit`. | Вызывается из конфига хуков клиента |
+| [`quiet-run.mjs`](skills/setup-agent-skills/scripts/quiet-run.mjs) | Запускает проверку тихо: одна строка при успехе, первая распознанная ошибка и конец вывода при сбое. Записывает результат в `.agent/last-check.json` (`--no-record` отключает). | `node .../quiet-run.mjs -- npm test` |
+| [`affected-checks.mjs`](skills/setup-agent-skills/scripts/affected-checks.mjs) | По изменённым файлам предлагает целевые проверки (Go-пакеты и зависимые, vitest/jest related, pytest, cargo) и полную проверку модуля; помечает риски, учитывает объявленных потребителей JS и команды проекта. | `node .../affected-checks.mjs` |
+| [`project-map.mjs`](skills/setup-agent-skills/scripts/project-map.mjs) | `check` сверяет записи `.agent/map.md` с git (MISSING/STALE, SPEC-STALE для `SPEC:`) и показывает незавершённые `openspec/changes`; `archive <имя>` проверяет задачи и слияние дельт и переносит изменение в архив; `symbols` выдаёт ранжированную карту определений в бюджете токенов. | `node .../project-map.mjs symbols src --budget 800` |
+| [`project-hook.mjs`](skills/setup-agent-skills/scripts/project-hook.mjs) | Единый обработчик хуков `session`, `before-read`/`after-read` (включая простые shell-чтения), `stop` (требует свежую проверку перед завершением) и `after-edit`/`after-file-edit`. | Вызывается из конфига хуков клиента |
 | [`check-ui.mjs`](skills/product-ui/scripts/check-ui.mjs) | Проверяет стили и разметку на соответствие дизайн-контракту (`design.md`). | `node .../check-ui.mjs` |
 | [`analyze-session.mjs`](scripts/analyze-session.mjs) | Разбирает JSONL-логи Claude, Codex и Gemini/Antigravity, ищет лишние чтения и проверки. | `node scripts/analyze-session.mjs session.jsonl` |
 | [`evals/run.mjs`](evals/run.mjs) | Прогоняет многоклиентские сценарии проверки (`--dry-run` или живой CLI). | `node evals/run.mjs --client generic --scenario all --dry-run` |
@@ -106,7 +110,11 @@ npx --yes skills@1.7.4 add "https://github.com/Inforberi/agent-skills.git#${REVI
 | `.agent/stack.json` | Кэшируемая сводка стека, команд проверки, зависимостей и рисков проекта. |
 | `.agent/cache/` | Локальный кеш отпечатков манифестов (`stack-cache.json`) и сигнатур файлов (`context-pack.json`). |
 | `.agent/read-ledger.json` | Журнал чтений в сеансе для хука `before-read` (сбрасывается на `SessionStart` и `PreCompact`). |
+| `.agent/map.md` | Память проекта: строка на модуль с коммитом, входом, ограничениями и проверкой; свежесть проверяет `project-map.mjs check`. |
+| `.agent/last-check.json` | Отпечаток рабочей копии и статус последнего запуска `quiet-run.mjs` для хука `stop`. |
 | `.agent/task-state.md` | Опциональный компактный снимок длинной задачи для восстановления после сжатия контекста. |
+| `openspec/specs/<область>/spec.md` | Текущий контракт поведения области (требования и сценарии GIVEN/WHEN/THEN); используется по договорённости, см. [спецификации](skills/deliver-feature/references/specs.md). |
+| `openspec/changes/<имя>/`, `openspec/changes/archive/` | Активное изменение (proposal, tasks, дельты) и датированный архив завершённых; архив агент читает только по запросу истории. |
 | `.agent/discovery-policy.json` | Опциональная локальная политика автоодобрения чистых доверенных скиллов (`autoApproveTrusted`). |
 
 ---
@@ -116,7 +124,7 @@ npx --yes skills@1.7.4 add "https://github.com/Inforberi/agent-skills.git#${REVI
 1. **Прогрессивная загрузка и лимит на скиллы.** В начале сеанса в контексте присутствуют только короткие заголовки (`name` + `description`). При задаче `skill-lock.mjs route --query --detail --changed-key ...` ранжирует профили по релевантности (приоритет у изменённой области и запроса) и загружает до двух профилей стека и одного профиля задачи; отложенные возвращаются в `deferredSkills`.
 2. **Контекст по задаче.** Начните с публичного входа, сигнатур и тестов. При необходимости проверьте потребителей и [навигатор проекта](skills/deliver-feature/references/capabilities.md). Расширяйте чтение при риске, изменении или утрате контекста. После правок проверьте diff, индекс и новые файлы. Повторяйте успешные проверки при изменении значимых входов.
 3. **Делегирование** допускается с разрешения, если экономит работу с учётом подготовки, приёмки и риска переделок.
-   - **Локальная правка (≤ ~30 строк) или архитектура:** делает сам `orchestrator` без запуска субагентов.
+   - **Локальная правка или архитектура:** делает сам `orchestrator` без запуска субагентов.
    - **Неизвестное место в коде:** помогает `scout` со скиллом `scout` — возвращает до 15 строк `path:start-end` без дампа кода.
    - **Механические или независимые правки:** `context-pack.mjs --card` собирает карточку (`GOAL / CWD / FILES / CONTRACTS / DO NOT / CHECK / REPORT`) с точными диапазонами без дублирования кода (`--embed` — только если у исполнителя нет доступа к чтению), её выполняет `executor` со скиллом `execute-task` и отчитывается ≤ 10 строками.
    - **Приёмка:** `orchestrator` сверяет изменения и результат `CHECK`; после двух сбоев исполнителя задачу забирает сам.
@@ -139,8 +147,9 @@ npx --yes skills@1.7.4 add "https://github.com/Inforberi/agent-skills.git#${REVI
 Хуки исполняют команды проекта и подключаются только по явному разрешению:
 
 - `SessionStart` сбрасывает `.agent/read-ledger.json` и обновляет `.agent/stack.json`.
-- Подключайте `before-read` вместе с `after-read` из обновлённых шаблонов. Первый подсказывает недостающие диапазоны, второй учитывает полученный текст при совпадении с файлом. При доступных идентификаторах имя журнала и снимка включает хеш сеанса и исполнителя. Без них файл общий. Shell-команды и неподдерживаемые форматы ответа не учитываются.
+- Подключайте `before-read` вместе с `after-read` из обновлённых шаблонов. Первый подсказывает недостающие диапазоны, второй учитывает полученный текст при совпадении с файлом. При доступных идентификаторах имя журнала и снимка включает хеш сеанса и исполнителя. Без них файл общий. Распознаются простые shell-чтения, неподтверждённый вывод пропускается.
 - `pre-compact` (`PreCompact`) сбрасывает `.agent/read-ledger.json` перед сжатием контекста и напоминает перечитать `.agent/task-state.md`, если он ведётся.
+- `stop` один раз напоминает сверить результат, если нет подтверждения FULL. Совпадение команд не гарантирует корректность поведения. При достаточной самопроверке сообщите её результат без лишнего прогона.
 - `after-edit` / `after-file-edit` (`PostToolUse` / `AfterTool`) тихо прогоняет быстрый форматтер/линт и выводит хвост только при ошибке.
 
 Примеры конфигов: [claude.json](skills/setup-agent-skills/assets/hooks/claude.json) · [codex.json](skills/setup-agent-skills/assets/hooks/codex.json) · [gemini.json](skills/setup-agent-skills/assets/hooks/gemini.json) · [инструкция по хукам](skills/setup-agent-skills/references/hooks.md).
@@ -155,11 +164,12 @@ npx --yes skills@1.7.4 add "https://github.com/Inforberi/agent-skills.git#${REVI
 
 ## Проверка набора, телеметрия и evals
 
-Для разработки самого репозитория установите [tiktoken 0.12.0](https://github.com/openai/tiktoken/releases/tag/0.12.0) в Python-окружение и выполните:
+Для разработки самого репозитория `make setup` создаёт `.venv` с [tiktoken 0.12.0](https://github.com/openai/tiktoken/releases/tag/0.12.0) из `requirements-dev.txt`; `make check` использует его автоматически:
 
 ```sh
+make setup
 make check
-python3 scripts/check-budget.py --report
+.venv/bin/python scripts/check-budget.py --report
 node evals/run.mjs --client generic --scenario all --dry-run
 node scripts/analyze-session.mjs /path/to/session.jsonl
 ```

@@ -11,6 +11,7 @@
 | `setup-agent-skills` | [Подбор и установка скиллов под клиент и стек](../skills/setup-agent-skills/SKILL.md). |
 | `deliver-feature`, `execute-task`, `scout`, `code-review`, `design-from-brief`, `build-from-design`, `design-system`, `product-ui` | Этот репозиторий. |
 | `ponytail` | [DietrichGebert/ponytail](https://github.com/DietrichGebert/ponytail/tree/96608e078b2d5ea607c5c3b8b5a54d1c1fba6846/skills/ponytail), версия 5.3.3, коммит `96608e078b2d5ea607c5c3b8b5a54d1c1fba6846`. Локальная адаптация уточняет поддерживаемость решения и регрессионные проверки по риску. [Лицензия MIT](../skills/ponytail/LICENSE) |
+| `grilling` | [mattpocock/skills](https://github.com/mattpocock/skills/tree/349eb107553f051004ac8fb48323ba4e0e804193/skills/productivity/grilling), коммит `349eb107553f051004ac8fb48323ba4e0e804193`: `grilling` и сжатый `domain-modeling` (глоссарий, ADR). Адаптация: русский язык, факты ищет агент без обязательного субагента, итог решений пишется в `.agent/task-state.md`. [Лицензия MIT](../skills/grilling/LICENSE) |
 
 Для переключателей режима и хуков см. [официальную установку Ponytail](https://github.com/DietrichGebert/ponytail/blob/main/INSTALL.md). Если плагин уже установлен, выбирайте его версию при работе в этом агенте.
 
@@ -18,6 +19,9 @@
 
 | Скилл | Когда подключать | Где взять |
 | --- | --- | --- |
+| `visual-assets` | [Подготовка графики](../skills/visual-assets/SKILL.md), генерация и правки через доступный imagegen. | Инструмент клиента или существующие ассеты. |
+| `figma-generate-design`, `figma-generate-library`, `figma-add-prototyping`, `figma-code-connect` | Создание экрана, библиотеки, прототипа или связи с кодом. | Установленная интеграция Figma. |
+| `improve-animations` | Полировка движения с учётом reduced motion. | Установленный навык клиента. |
 | `apple-design` | Жесты, панели, пространственная обратная связь и прерываемое движение. | Используйте установленный скилл, если он есть в агенте. Для платформенных паттернов см. [Apple Human Interface Guidelines](https://developer.apple.com/design/human-interface-guidelines/). |
 | `mobile-native` | Сенсорный ввод, прокрутка, viewport и клавиатура мобильного браузера. | Используйте установленный скилл, если он есть в агенте. |
 | `impeccable` | Точечная критика и полировка. Согласуйте его требования к контекстным документам с действующим дизайн-контрактом. | [pbakaus/impeccable](https://github.com/pbakaus/impeccable). |
@@ -50,11 +54,17 @@ node "/path/to/setup-agent-skills/scripts/detect-stack.mjs" apps/web
 | `db:postgresql` | [postgresql](../skills/postgresql/SKILL.md) |
 | `concern:ui` | [product-ui](../skills/product-ui/SKILL.md) |
 
+Для React и Next.js рассмотрите vercel-react-best-practices. Для сложного API компонентов есть vercel-composition-patterns. Для незнакомого API сверяйте версию и Context7. В route --detail поле integrations содержит кандидатов, их доступность и разрешения сверяйте в клиенте. Для Nuxt, Vue, React Native, Flutter, TypeScript, FastAPI, Rust и Docker используйте определённые ключи и проектные проверки.
+
 Сначала используйте подходящий доступный скилл. Для недостающего смотрите lock и [поиск через find-skills](../skills/setup-agent-skills/references/discovery.md). Если подходящий профиль ещё не одобрен, применяйте [справки по рискам](../skills/setup-agent-skills/references/change-risks.md).
 
 ## Навигация по крупным проектам
 
 Graphify полезен, когда нужно выяснить, как связаны несколько модулей или сервисов. Его подключают отдельно к конкретному проекту. Для первого прогона можно построить локальный граф только по коду с `--code-only`. Используйте граф для поиска нужных файлов и сверяйте связи по исходникам. [Установка и команды Graphify](https://github.com/Graphify-Labs/graphify#install)
+
+## Спецификации и архив
+
+[Спецификации deliver-feature](../skills/deliver-feature/references/specs.md) используют формат, совместимый с [OpenSpec](https://github.com/Fission-AI/OpenSpec) (MIT): `openspec/specs`, `openspec/changes/<имя>` и архив. CLI и скиллы OpenSpec не входят в набор: проверку задач, слияние дельт и архивацию делает `project-map.mjs archive`. Если команде нужна полная валидация, установите OpenSpec в проект отдельно; RENAMED-дельты наш скрипт не проверяет.
 
 ## Ручной выбор
 

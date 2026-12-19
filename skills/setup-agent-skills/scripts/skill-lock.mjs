@@ -1,6 +1,6 @@
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { constants, copyFileSync, existsSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { constants, copyFileSync, existsSync, lstatSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, isAbsolute, join, relative, sep } from 'node:path';
 import { parseArgs } from 'node:util';
 
@@ -176,6 +176,43 @@ function diagnose(approved, names, options) {
   });
 }
 
+// Quarantine verified copies outside discovery paths. Never delete shared registry entries or follow client links.
+function removeSkills(approved, names, options) {
+  if (!names.length) throw new Error('remove requires explicit skill names');
+  const root = clientDirectories()[options.agent];
+  const rows = diagnose(approved, [...new Set(names)], options);
+  const paths = [];
+  for (const { name, status } of rows) {
+    if (status === 'missing') continue;
+    if (status !== 'ok') throw new Error(name + ': cannot remove ' + status);
+    const path = join(root, name);
+    if (realpathSync(root) !== join(realpathSync('.'), root)) throw new Error('Unsafe skills directory');
+    if (!lstatSync(path).isSymbolicLink()) {
+      for (const dir of new Set(Object.values(clientDirectories()))) {
+        const other = join(dir, name);
+        if (dir !== root && existsSync(other) && realpathSync(other) === realpathSync(path)) {
+          throw new Error('Shared skill still linked by ' + other);
+        }
+      }
+    }
+    paths.push(path);
+  }
+  if (options['dry-run'] || !paths.length) return console.log(JSON.stringify({ paths }));
+  const backup = mkdtempSync('.agent-skills-removed-');
+  const moved = [];
+  try {
+    for (const path of paths) {
+      const target = join(backup, path.split(sep).at(-1));
+      renameSync(path, target);
+      moved.push({ path, target });
+    }
+  } catch (error) {
+    for (const { path, target } of moved.reverse()) renameSync(target, path);
+    throw error;
+  }
+  console.log(JSON.stringify({ paths, backup }));
+}
+
 function escapeRegex(value) {
   return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
@@ -205,6 +242,11 @@ function routeSkills(approved, args, values) {
     }
   }
 
+  const creating = inferredKeys.some(key => key.startsWith('task:figma-') || key === 'task:code-connect' || (key === 'task:design-from-brief' && queryText.includes('без макета')));
+  if (creating && inferredKeys.includes('task:build-from-design')) inferredKeys.splice(inferredKeys.indexOf('task:build-from-design'), 1);
+  if (!creating && inferredKeys.includes('task:build-from-design') && inferredKeys.includes('task:design-from-brief')) {
+    inferredKeys.splice(inferredKeys.indexOf('task:design-from-brief'), 1);
+  }
   const positionalSet = new Set(args);
   const changedSet = new Set(changedArgKeys);
   const inferredSet = new Set(inferredKeys);
@@ -289,7 +331,9 @@ function routeSkills(approved, args, values) {
   const deferredKeys = [...keys].filter(k => allCoveredKeys.has(k) && !selectedCoveredKeys.has(k)).sort();
   const uncoveredKeys = [...keys].filter(k => !allCoveredKeys.has(k)).sort();
   const discoveryQueries = routingConfig.discoveryQueries ?? {};
-  const suggestedFinds = uncoveredKeys.map(key => {
+  const integrations = [...new Set([...keys].flatMap(key => routingConfig.integrations?.[key] ?? []))];
+  if (keys.has('task:build-from-design') && queryText.includes('figma')) integrations.push('figma-design-to-code');
+  const suggestedFinds = uncoveredKeys.filter(key => !routingConfig.integrations?.[key]?.some(name => loaded.has(name))).map(key => {
     const query = discoveryQueries[key] ?? key.split(':')[1] ?? key;
     return { key, query, command: `skill-lock.mjs find "${query}"` };
   });
@@ -302,6 +346,7 @@ function routeSkills(approved, args, values) {
     inferredKeys: [...new Set(inferredKeys)],
     uncoveredKeys,
     suggestedFinds,
+    integrations: integrations.filter(name => !loaded.has(name)),
     capWarning,
   }, null, 2));
 }
@@ -496,7 +541,16 @@ function main() {
   } else if (action === 'approve') {
     approveSkill(values);
   } else if (action === 'install') {
-    install(readEntries(projectLockPath()), args, values);
+    const approved = readEntries(projectLockPath());
+    if (!args.length) throw new Error('install requires skill names');
+    const before = diagnose(approved, args, values);
+    const conflict = before.find(item => !['ok', 'missing'].includes(item.status));
+    if (conflict) throw new Error(conflict.name + ': ' + conflict.status + ', check doctor before update');
+    const missing = before.filter(item => item.status === 'missing').map(item => item.name);
+    if (missing.length) install(approved, missing, values);
+    else if (values['dry-run']) console.log('[]');
+  } else if (action === 'remove') {
+    removeSkills(readEntries(projectLockPath()), args, values);
   } else if (action === 'doctor' || action === 'update') {
     const approved = readEntries(projectLockPath());
     if (action === 'update' && !args.length) throw new Error('update requires at least one approved skill');
@@ -518,7 +572,7 @@ function main() {
   } else if (action === 'validate') {
     readEntries(projectLockPath());
   } else {
-    throw new Error('Usage: skill-lock.mjs init | validate | route [--loaded SKILL] [--query TEXT] [--detail] [KEY...] | find "<query>" | approve ... | install|doctor|update --agent ID [--revision SHA] [--explicit] [--dry-run] [SKILL...]');
+    throw new Error('Usage: skill-lock.mjs init | validate | route [--loaded SKILL] [--query TEXT] [--detail] [KEY...] | find "<query>" | approve ... | install|doctor|update|remove --agent ID [--revision SHA] [--explicit] [--dry-run] [SKILL...]');
   }
 }
 

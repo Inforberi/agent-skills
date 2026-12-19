@@ -87,13 +87,18 @@ function updateRules(text, rules, fileLabel = 'AGENTS.md') {
   const newline = starts.length === 1
     ? newlineOf(text.slice(starts[0]))
     : newlineOf(text);
-  const block = [start, rules.replace(/\r?\n/g, newline), end].join(newline);
+  const block = [start, (rules ?? '').replace(/\r?\n/g, newline), end].join(newline);
   if (!starts.length && !ends.length) {
+    if (rules === null) return text;
     if (openFence) throw new Error(`${fileLabel}: close the unfinished Markdown fence before adding project rules. ${manual}`);
     return append(text, block, newline);
   }
   if (starts.length !== 1 || ends.length !== 1 || starts[0] >= ends[0]) {
     throw new Error(`${fileLabel}: expected one ordered pair of agent-skills block markers`);
+  }
+  if (rules === null) {
+    const after = text.slice(ends[0] + end.length).replace(/^\r?\n/, '');
+    return text.slice(0, starts[0]) + after;
   }
   return text.slice(0, starts[0]) + block + text.slice(ends[0] + end.length);
 }
@@ -116,6 +121,7 @@ function updateAtImport(targetName, existing, agents) {
 }
 
 function updateCursorRule(existing, rules, fileLabel) {
+  if (rules === null) return updateRules(existing, null, fileLabel);
   const base = existing || cursorFrontmatter;
   return updateRules(base, rules, fileLabel);
 }
@@ -209,6 +215,7 @@ function resolveClients(rawArgs, registry) {
       args: rawArgs,
       allowPositionals: true,
       options: {
+        remove: { type: 'boolean' },
         'claude-import': { type: 'boolean' },
         client: { type: 'string', multiple: true },
       },
@@ -227,6 +234,7 @@ function resolveClients(rawArgs, registry) {
     }
   }
   return {
+    remove: values.remove,
     clients: [...requested],
     legacyClaudeOnly: Boolean(values['claude-import']) && !values.client?.length,
   };
@@ -234,8 +242,8 @@ function resolveClients(rawArgs, registry) {
 
 try {
   const registry = loadClients();
-  const { clients, legacyClaudeOnly } = resolveClients(process.argv.slice(2), registry);
-  const rules = readFileSync(new URL('../references/project-rules.md', import.meta.url), 'utf8').trimEnd();
+  const { clients, legacyClaudeOnly, remove } = resolveClients(process.argv.slice(2), registry);
+  const rules = remove ? null : readFileSync(new URL('../references/project-rules.md', import.meta.url), 'utf8').trimEnd();
   try {
     mkdirSync(lock, { mode: 0o700 });
   } catch (error) {
@@ -253,6 +261,8 @@ try {
 
     for (const id of clients) {
       const client = registry.get(id);
+      // Existing imports have no ownership marker, preserve them on removal.
+      if (remove && client.importMode === 'at-import') continue;
       if (client.importMode === 'at-import' && client.instructionsFile && !seenPaths.has(client.instructionsFile)) {
         const target = readProjectFile(client.instructionsFile);
         target.next = updateAtImport(client.instructionsFile, target.text, agents.next);
@@ -284,7 +294,9 @@ try {
       if (error.code !== 'ENOTEMPTY') throw error;
     }
   }
-  if (legacyClaudeOnly) {
+  if (remove) {
+    console.log('Removed managed blocks. Preserved unmarked imports and files.');
+  } else if (legacyClaudeOnly) {
     console.log('Verified AGENTS.md and CLAUDE.md import');
   } else if (touched.length) {
     console.log(`Verified AGENTS.md and ${touched.join(', ')}`);

@@ -6,7 +6,7 @@ from pathlib import Path
 try:
     import tiktoken
 except ModuleNotFoundError:
-    raise SystemExit("Install tiktoken==0.12.0 before running make check") from None
+    raise SystemExit("tiktoken is missing: run `make setup` (installs requirements-dev.txt into .venv)") from None
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -46,6 +46,18 @@ SCENARIOS = {
                             "skills/deliver-feature/references/handoff.md", "skills/scout/SKILL.md"]),
     "reviewer-audit": (1624, [CORE, "skills/deliver-feature/SKILL.md",
                               "skills/deliver-feature/references/handoff.md", "skills/code-review/SKILL.md"]),
+}
+# Runtime workflows added with project memory and verification; ceilings keep ~5% headroom.
+DELIVER = [CORE, "skills/deliver-feature/SKILL.md"]
+SCENARIOS |= {
+    "visual-assets": (939, [CORE, "skills/visual-assets/SKILL.md"]),
+    "impact": (1890, [*DELIVER, "skills/deliver-feature/references/architecture.md",
+                      "skills/deliver-feature/references/capabilities.md", "skills/deliver-feature/references/impact-analysis.md"]),
+    "grill": (1214, [CORE, "skills/grilling/SKILL.md", "skills/grilling/references/domain-modeling.md"]),
+    "verified-delivery": (1290, [*DELIVER, "skills/deliver-feature/references/verification.md"]),
+    "memory": (1300, [*DELIVER, "skills/deliver-feature/references/memory.md"]),
+    "specs": (1460, [*DELIVER, "skills/deliver-feature/references/specs.md"]),
+    "long-work": (1235, [*DELIVER, "skills/deliver-feature/references/long-work.md"]),
 }
 TOTAL_LIMITS = {"design-to-code": 11554}
 

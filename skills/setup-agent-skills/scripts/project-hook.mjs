@@ -2,18 +2,21 @@ import { requestedRange, mergeRanges, missingRanges } from './read-ranges.mjs';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmdirSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
-import { isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { basename, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { changedPaths, fingerprint, isDocsOnly, readAgentJson, writeAgentJson } from './worktree.mjs';
 
 const [action, ...args] = process.argv.slice(2);
 const expectedPhase = action === 'session' ? 'session'
   : action === 'before-read' ? 'before'
   : action === 'pre-compact' ? 'pre-compact'
   : action === 'post-compact' ? 'post-compact'
+  : action === 'stop' ? 'stop'
   : 'after';
 const commandOptions = { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 20_000, maxBuffer: 1024 * 1024 };
 
 const readTools = new Set(['Read', 'read_file']);
+const shellTools = new Set(['Bash', 'run_shell_command']);
 const editTools = new Set(['apply_patch', 'Edit', 'Write', 'MultiEdit', 'write_file', 'replace', 'edit_file']);
 const singleFileEditTools = new Set(['Edit', 'Write', 'write_file', 'replace', 'edit_file']);
 
@@ -32,6 +35,7 @@ function phaseOf(eventName) {
   if (eventName === 'PreCompact' || eventName === 'BeforeCompact') return 'pre-compact';
   if (eventName === 'PostCompact' || eventName === 'AfterCompact') return 'post-compact';
   if (eventName === 'PostToolUse' || eventName === 'AfterTool') return 'after';
+  if (eventName === 'Stop') return 'stop';
   return null;
 }
 
@@ -99,13 +103,130 @@ function formatRecoverySummary(snapshot, taskState) {
   return parts.join('\n');
 }
 
+// Recognise plain single-file reads (cat, sed -n A,Bp, head, nl -ba | sed -n) and nothing that could expand or chain.
+function shellRead(command) {
+  if (Array.isArray(command)) {
+    command = command.length === 3 && /^(?:ba|z)?sh$/.test(basename(String(command[0]))) && /^-l?c$/.test(command[1])
+      ? command[2] : command.join(' ');
+  }
+  if (typeof command !== 'string' || command.length > 500) return null;
+  const numbered = /^\s*nl -ba ([\w./@+-]+) \| sed -n '?(\d+),(\d+)p'?\s*$/.exec(command);
+  if (numbered) {
+    const [start, end] = [Number(numbered[2]), Number(numbered[3])];
+    if (numbered[1].startsWith('-') || start < 1 || end < start) return null;
+    return { path: numbered[1], range: { start_line: start, end_line: end }, numbered: true };
+  }
+  const words = [];
+  let word = '';
+  let quoted = false;
+  let quote = null;
+  for (const ch of command.trim()) {
+    if (quote) {
+      if (ch === quote) quote = null;
+      else if (quote === '"' && /[$`\\]/.test(ch)) return null;
+      else word += ch;
+      continue;
+    }
+    if (ch === "'" || ch === '"') {
+      quote = ch;
+      quoted = true;
+      continue;
+    }
+    if (/\s/.test(ch)) {
+      if (word || quoted) words.push(word);
+      word = '';
+      quoted = false;
+      continue;
+    }
+    if (/[|&;<>`$(){}*?\\[\]~!#]/.test(ch)) return null;
+    word += ch;
+  }
+  if (quote) return null;
+  if (word || quoted) words.push(word);
+  const [tool, ...rest] = words;
+  let path;
+  let range = null;
+  if (tool === 'cat' && rest.length === 1) {
+    path = rest[0];
+  } else if (tool === 'sed' && rest.length === 3 && rest[0] === '-n') {
+    const match = /^(\d+)(?:,(\d+))?p$/.exec(rest[1]);
+    if (!match) return null;
+    path = rest[2];
+    range = { start_line: Number(match[1]), end_line: Number(match[2] ?? match[1]) };
+  } else if (tool === 'head') {
+    let count = 10;
+    if (rest.length === 1) path = rest[0];
+    else if (rest.length === 2 && /^-\d+$/.test(rest[0])) [count, path] = [Number(rest[0].slice(1)), rest[1]];
+    else if (rest.length === 3 && rest[0] === '-n' && /^\d+$/.test(rest[1])) [count, path] = [Number(rest[1]), rest[2]];
+    else return null;
+    range = { start_line: 1, end_line: count };
+  } else {
+    return null;
+  }
+  if (!path || path.startsWith('-') || (range && (range.start_line < 1 || range.end_line < range.start_line))) return null;
+  return { path, range };
+}
+
+function readTarget(input) {
+  if (readTools.has(input.tool_name)) {
+    const path = input.tool_input?.file_path ?? input.tool_input?.path ?? input.tool_input?.Path;
+    return typeof path === 'string' && path ? { path, range: input.tool_input, shell: false } : null;
+  }
+  if (!shellTools.has(input.tool_name)) return null;
+  const parsed = shellRead(input.tool_input?.command);
+  return parsed && { path: parsed.path, range: parsed.range ?? {}, shell: true, numbered: Boolean(parsed.numbered) };
+}
+
+function shellOutput(result) {
+  if (typeof result === 'string') return result;
+  if (!result || typeof result !== 'object' || result.interrupted) return null;
+  const code = result.exit_code ?? result.exitCode ?? result.metadata?.exit_code;
+  if (code !== undefined && code !== 0) return null;
+  for (const key of ['stdout', 'output', 'aggregated_output', 'content']) {
+    if (typeof result[key] === 'string') return result[key];
+  }
+  return null;
+}
+
+function findBlock(lines, expected) {
+  if (!expected.length) return -1;
+  for (let i = 0; i + expected.length <= lines.length; i++) {
+    if (expected.every((line, j) => lines[i + j] === line)) return i;
+  }
+  return -1;
+}
+
+// Ask once per worktree state for fresh evidence before the agent may finish with unchecked code.
+function stopGate(root, input) {
+  const allow = () => console.log('{}');
+  if (input.stop_hook_active) return allow();
+  const paths = changedPaths(root);
+  if (!paths?.length || isDocsOnly(paths)) return allow();
+  const print = fingerprint(root, paths);
+  const last = readAgentJson(root, 'last-check.json');
+  const status = !print ? 'BLOCKED' : !last ? 'NOT_RUN' : last.fingerprint !== print ? 'STALE'
+    : last.version === 2 ? last.verification : 'PARTIAL';
+  if (status === 'PASS') return allow();
+  const guard = stateName('stop-guard', input);
+  if (readAgentJson(root, guard)?.fingerprint === print) return allow();
+  writeAgentJson(root, guard, { version: 1, fingerprint: print });
+  const shown = paths.slice(0, 5).join(', ') + (paths.length > 5 ? ` и ещё ${paths.length - 5}` : '');
+  const script = name => JSON.stringify(fileURLToPath(new URL(`./${name}`, import.meta.url)));
+  console.log(JSON.stringify({
+    decision: 'block',
+    reason: `${status}. Сверь результат с требованиями задачи (${shown}). Команды: node ${script('affected-checks.mjs')}; `
+      + `запуск: node ${script('quiet-run.mjs')} -- <команда>. Сообщи фактический результат. Если проверка достаточна, упала или недоступна, назови результат и заверши без повтора.`,
+  }));
+}
+
 function handleRead(root, cwd, input) {
-  const path = input.tool_input?.file_path ?? input.tool_input?.path ?? input.tool_input?.Path;
-  if (typeof path !== 'string' || !path) return;
+  const target = readTarget(input);
+  if (!target) return;
+  const { path } = target;
   const abs = resolve(input.cwd ?? cwd, path);
   if (!existsSync(abs)) return;
   const stat = lstatSync(abs);
-  if (!stat.isFile()) return;
+  if (!stat.isFile() || stat.size > 2 * 1024 * 1024) return;
   const real = realpathSync(abs);
   const rel = relative(root, real);
   if (!rel || isAbsolute(rel) || rel === '..' || rel.startsWith('..' + sep)) return;
@@ -115,7 +236,7 @@ function handleRead(root, cwd, input) {
   const source = content.toString('utf8').split(/\r?\n/);
   if (source.at(-1) === '') source.pop();
   const lineCount = source.length;
-  const range = requestedRange(input.tool_input);
+  const range = requestedRange(target.range);
   const file = join(root, '.agent', stateName('read-ledger', input));
   let ledger = { version: 2, files: {} };
   if (existsSync(file)) {
@@ -135,6 +256,17 @@ function handleRead(root, cwd, input) {
   if (!wanted.every(Number.isSafeInteger) || start < 1 || start > wanted[1]) return;
   if (action === 'after-read') {
     const result = input.tool_response;
+    if (target.shell) {
+      const output = shellOutput(result);
+      if (input.error || input.is_error || typeof output !== 'string') return;
+      let lines = output.split(/\r?\n/);
+      if (target.numbered) lines = lines.map(line => line.replace(/^\s*\d+\t/, ''));
+      if (findBlock(lines, source.slice(start - 1, wanted[1])) < 0) return;
+      if (!missingRanges(ranges, wanted).length) return;
+      ledger.files[normalizedRel] = { sha256, lines: lineCount, ranges: mergeRanges(ranges, wanted) };
+      writeJsonAtomic(join(root, '.agent'), stateName('read-ledger', input), ledger);
+      return;
+    }
     if (!result || input.error || input.is_error || result.error || result.is_error ||
         result.success === false || result.truncated || result.file?.truncated) return;
     const text = typeof result === 'string' ? result : result.file?.content ?? result.content;
@@ -160,16 +292,19 @@ function handleRead(root, cwd, input) {
 }
 
 function main() {
-  if (!['session', 'before-read', 'after-read', 'pre-compact', 'post-compact', 'after-edit', 'after-file-edit'].includes(action)) {
-    throw new Error('Expected session, before-read, after-read, pre-compact, post-compact, after-edit or after-file-edit');
+  if (!['session', 'before-read', 'after-read', 'pre-compact', 'post-compact', 'stop', 'after-edit', 'after-file-edit'].includes(action)) {
+    throw new Error('Expected session, before-read, after-read, pre-compact, post-compact, stop, after-edit or after-file-edit');
   }
   const input = JSON.parse(readFileSync(0, 'utf8'));
-  if (phaseOf(input.hook_event_name) !== expectedPhase) return;
-  if (expectedPhase === 'before' && !readTools.has(input.tool_name)) return;
-  if (expectedPhase === 'after' && !(action === 'after-read' ? readTools : editTools).has(input.tool_name)) return;
+  if (phaseOf(input.hook_event_name) !== expectedPhase) {
+    if (action === 'stop') console.log('{}');
+    return;
+  }
+  if (expectedPhase === 'before' && !readTarget(input)) return;
+  if (expectedPhase === 'after' && !(action === 'after-read' ? readTarget(input) : editTools.has(input.tool_name))) return;
 
   const root = projectDir(input.cwd ?? process.cwd());
-  const scope = ['session', 'before-read', 'after-read', 'pre-compact', 'post-compact'].includes(action) ? args[0] : args[1];
+  const scope = ['session', 'before-read', 'after-read', 'pre-compact', 'post-compact', 'stop'].includes(action) ? args[0] : args[1];
   const cwd = realpathSync(resolve(root, scope ?? '.'));
   const scoped = relative(root, cwd);
   if (isAbsolute(scoped) || scoped === '..' || scoped.startsWith('..' + sep)) throw new Error('Hook scope must be inside the project');
@@ -189,6 +324,11 @@ function main() {
       try { unlinkSync(join(root, '.agent', stateName('compact-snapshot', input))); } catch (error) { if (error.code !== 'ENOENT') throw error; }
     }
     context(input.hook_event_name, summary.slice(0, 2400));
+    return;
+  }
+
+  if (action === 'stop') {
+    stopGate(root, input);
     return;
   }
 
@@ -255,5 +395,7 @@ try {
   main();
 } catch (error) {
   console.error('project-hook: ' + error.message);
+  // A broken stop gate must never trap the agent: answer "allow" with valid JSON.
+  if (action === 'stop') console.log('{}');
   process.exitCode = 1;
 }

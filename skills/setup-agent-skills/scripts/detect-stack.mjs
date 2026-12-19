@@ -1,3 +1,4 @@
+import { hashFile } from './worktree.mjs';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { accessSync, constants, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmdirSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
@@ -13,7 +14,7 @@ const security = /(?:^|[\W_])(?:auth(?:entication|orization)?|tokens?|sessions?|
 const concurrency = /\b(?:go\s+(?:func\b|\w+(?:\.\w+)*\s*\()|sync\.\w+|errgroup\.|async\b|await\b|(?:std::)?thread::|threading\.)/;
 const compose = /^(?:docker-)?compose(?:[.-][\w-]+)?\.ya?ml$/;
 const categories = {
-  framework: ['nextjs', 'sveltekit', 'svelte', 'react', 'vue', 'fastapi', 'django', 'flask', 'angular', 'nestjs', 'express', 'strapi'],
+  framework: ['nextjs', 'sveltekit', 'svelte', 'react', 'react-native', 'nuxt', 'flutter', 'vue', 'fastapi', 'django', 'flask', 'angular', 'nestjs', 'express', 'strapi'],
   db: ['postgresql', 'mysql', 'sqlite', 'mongodb', 'redis'],
   orm: ['prisma', 'drizzle', 'typeorm', 'gorm', 'sqlalchemy'],
   ui: ['tailwind', 'shadcn', 'radix', 'tokens'],
@@ -26,7 +27,7 @@ const categories = {
 const technologyKeys = new Map(Object.entries(categories).flatMap(([category, names]) =>
   names.map(name => [name, category + ':' + name])));
 const nodeTechnologies = {
-  typescript: 'typescript', next: 'nextjs', '@sveltejs/kit': 'sveltekit', svelte: 'svelte', react: 'react', vue: 'vue',
+  typescript: 'typescript', next: 'nextjs', '@sveltejs/kit': 'sveltekit', svelte: 'svelte', react: 'react', vue: 'vue', nuxt: 'nuxt', 'react-native': 'react-native',
   '@angular/core': 'angular', '@nestjs/core': 'nestjs', express: 'express', '@strapi/strapi': 'strapi',
   pg: 'postgresql', postgres: 'postgresql', '@neondatabase/serverless': 'postgresql', mysql: 'mysql', mysql2: 'mysql',
   'better-sqlite3': 'sqlite', sqlite3: 'sqlite', mongodb: 'mongodb', mongoose: 'mongodb', redis: 'redis', ioredis: 'redis',
@@ -42,8 +43,15 @@ const languageMarkers = new Map([
 const extraMarkers = /(?:^|\/)(?:components\.json|(?:Dockerfile|Containerfile)(?:\.[\w-]+)?|nginx\.conf|traefik\.(?:ya?ml|toml)|ecosystem\.config\.\w+|\.mcp\.json|\.gitlab-ci\.ya?ml)$/;
 const checkCommand = /^(?:(?:make|just|task|composer) [\w:-]+|(?:npm|pnpm|yarn|bun) run [\w:-]+|go (?:test|vet) \.\/\.\.\.|cargo (?:check|test|clippy)|(?:uv run |python(?:3)? -m )?pytest|python(?:3)? -m unittest discover|(?:dotnet|mix|swift|sbt|mvn|gradle|dart|flutter) test|zig build test)$/;
 
+function isCheck(command) {
+  if (!checkCommand.test(command)) return false;
+  const target = command.match(/^(?:make|just|task|composer|\w+ run) (.+)$/)?.[1];
+  return !target || /(?:^|[:-])(?:check|test|typecheck|lint|vet|verify|build|ci)(?:$|[:-])/.test(target);
+}
+
 function git(args, cwd = process.cwd()) {
-  return execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 16 * 1024 * 1024 });
+  // Fixed locale: error detection below matches Git's English messages.
+  return execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 16 * 1024 * 1024, env: { ...process.env, LC_ALL: 'C' } });
 }
 
 function walk(directory, prefix = '') {
@@ -139,6 +147,7 @@ function inspect(file, path, text, files, readText) {
   const installed = {};
   const version = (pattern) => text.match(pattern)?.[1] ?? null;
 
+  if (marker === 'pubspec.yaml' && /^\s*flutter\s*:/m.test(text)) stacks.flutter = null;
   if (marker === 'go.mod') stacks.go = version(/^go\s+(\S+)/m);
   if (languageMarkers.has(marker)) stacks[languageMarkers.get(marker)] = null;
   if (marker === 'Cargo.toml') stacks.rust = version(/^rust-version\s*=\s*"([^"]+)"/m);
@@ -220,7 +229,7 @@ function inspect(file, path, text, files, readText) {
   }
   if (marker === 'AGENTS.md') {
     for (const match of text.matchAll(/`([^`\n]+)`/g)) {
-      if (checkCommand.test(match[1])) checks.push(match[1]);
+      if (isCheck(match[1])) checks.push(match[1]);
     }
   }
   if (/^(?:GNUmakefile|[Mm]akefile|\.?[Jj]ustfile|Taskfile\.ya?ml)$/.test(marker)) {
@@ -233,7 +242,7 @@ function inspect(file, path, text, files, readText) {
   if (file.startsWith('.github/workflows/') && !/\bworking-directory\s*:/.test(text)) {
     for (const line of text.matchAll(/^[ \t]*(?:-[ \t]*)?run:[ \t]*([^\n]+)$/gm)) {
       const command = line[1].trim().replace(/^(["'])(.*)\1$/, '$2');
-      if (checkCommand.test(command)) checks.push(command);
+      if (isCheck(command)) checks.push(command);
     }
   }
   const priority = marker === 'AGENTS.md' ? 0 : marker === 'package.json' ? 2 : file.startsWith('.github/') ? 4 : 1;
@@ -283,7 +292,7 @@ function parsePorcelainZ(raw) {
 
 function computeFingerprint(root, repository, scopes, files, knownMarker, checkTools) {
   const hash = createHash('sha256');
-  hash.update(JSON.stringify({ scopes, checkTools: Boolean(checkTools) }));
+  hash.update(JSON.stringify({ version: 2, scopes, checkTools: Boolean(checkTools) }));
   if (repository) {
     try {
       hash.update(git(['rev-parse', '--verify', 'HEAD'], root));
@@ -303,7 +312,7 @@ function computeFingerprint(root, repository, scopes, files, knownMarker, checkT
       hash.update(`${entry.status}:${entry.path}:${entry.origPath ?? ''}\0`);
       try {
         const abs = resolve(root, entry.path);
-        if (lstatSync(abs).isFile()) hash.update(readFileSync(abs));
+        if (lstatSync(abs).isFile()) hashFile(hash, abs);
       } catch {
         hash.update('missing\0');
       }
@@ -314,7 +323,7 @@ function computeFingerprint(root, repository, scopes, files, knownMarker, checkT
     if (knownMarker(file)) {
       try {
         const abs = resolve(root, file);
-        if (lstatSync(abs).isFile()) hash.update(readFileSync(abs));
+        if (lstatSync(abs).isFile()) hashFile(hash, abs);
       } catch {
         hash.update('missing\0');
       }
@@ -355,7 +364,7 @@ function writeStackCache(root, scopeKey, fingerprint, result) {
 function main() {
   const { values, positionals } = parseArgs({
     allowPositionals: true,
-    options: { json: { type: 'boolean' }, write: { type: 'boolean' }, 'check-tools': { type: 'boolean' } },
+    options: { 'checks-only': { type: 'boolean' }, json: { type: 'boolean' }, write: { type: 'boolean' }, 'check-tools': { type: 'boolean' } },
   });
   let root = process.cwd();
   let repository = false;
@@ -377,8 +386,8 @@ function main() {
   const marker = /(?:^|\/)(?:AGENTS\.md|go\.mod|Cargo\.toml|pyproject\.toml|requirements(?:-[\w-]+)?\.txt|pom\.xml|build\.gradle(?:\.kts)?|[^/]+\.csproj|composer\.json|mix\.exs|package\.json|GNUmakefile|[Mm]akefile|\.?[Jj]ustfile|Taskfile\.ya?ml|schema\.prisma|sqlc\.ya?ml|tailwind\.config\.[\w]+|tokens\.css|(?:docker-)?compose(?:[.-][\w-]+)?\.ya?ml)$/;
   const isKnownMarker = file => languageMarkers.has(posix.basename(file)) || marker.test(file) || extraMarkers.test(file) || /^\.github\/workflows\/[^/]+\.ya?ml$/.test(file) || /(?:^|\/)[^/]+\.tf$/i.test(file);
   const scopeKey = JSON.stringify({ scopes, checkTools: Boolean(values['check-tools']) });
-  const cacheKey = computeFingerprint(root, repository, scopes, files, isKnownMarker, values['check-tools']);
-  const cachedResult = readStackCache(root, scopeKey, cacheKey);
+  const cacheKey = values['checks-only'] ? null : computeFingerprint(root, repository, scopes, files, isKnownMarker, values['check-tools']);
+  const cachedResult = cacheKey && readStackCache(root, scopeKey, cacheKey);
   if (cachedResult) {
     if (values.write) writeSnapshot(root, cachedResult);
     if (values.json) console.log(JSON.stringify(cachedResult, null, 2));
@@ -411,6 +420,20 @@ function main() {
     modules.set(path, previous);
   }
 
+  const defaults = { flutter: 'flutter test', go: 'go test ./...', rust: 'cargo test', python: 'python -m unittest discover', dotnet: 'dotnet test', elixir: 'mix test', swift: 'swift test' };
+  for (const module of modules.values()) {
+    if (!module.checks.some(check => check.priority < 3)) {
+      const standard = Object.keys(module.stacks).map(stack => defaults[stack]).filter(Boolean);
+      module.checks.push(...standard.map(command => ({ command, priority: 3 })));
+    }
+    const declared = module.checks.filter(item => [0, 4].includes(item.priority));
+    if (declared.length) module.declaredChecks = [...new Set(declared.map(item => item.command))];
+    module.checks = [...new Set(module.checks.sort((a, b) => a.priority - b.priority).map(check => check.command))];
+  }
+  if (values['checks-only']) {
+    console.log(JSON.stringify({ modules: [...modules.values()] }));
+    return;
+  }
   const concerns = new Set();
   const changedPaths = new Set();
   const changedKeys = new Set();
@@ -499,14 +522,6 @@ function main() {
   if (['ui', 'tokens', 'tailwind'].some(layer => layers.has(layer))) keys.add('concern:ui');
   for (const concern of concerns) changedKeys.add('concern:' + concern);
   for (const key of changedKeys) keys.add(key);
-  const defaults = { go: 'go test ./...', rust: 'cargo test', python: 'python -m unittest discover', dotnet: 'dotnet test', elixir: 'mix test', swift: 'swift test' };
-  for (const module of modules.values()) {
-    if (!module.checks.some(check => check.priority < 3)) {
-      const standard = Object.keys(module.stacks).map(stack => defaults[stack]).filter(Boolean);
-      module.checks.push(...standard.map(command => ({ command, priority: 3 })));
-    }
-    module.checks = [...new Set(module.checks.sort((a, b) => a.priority - b.priority).map(check => check.command))];
-  }
   const moduleList = [...modules.values()];
   const appCount = moduleList.filter(module => Object.keys(module.stacks).some(stack => !/^(?:ci|infra|tool):/.test(technologyKeys.get(stack) ?? ''))).length;
   const result = { modules: moduleList, layers: [...layers].sort(), concerns: [...concerns].sort(), keys: [...keys].sort(),

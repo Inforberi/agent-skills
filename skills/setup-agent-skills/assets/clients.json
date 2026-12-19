@@ -18,7 +18,7 @@
       "hooks": {
         "supported": true,
         "configPath": ".codex/hooks.json",
-        "events": ["SessionStart", "PreToolUse", "PreCompact", "PostCompact", "PostToolUse"]
+        "events": ["SessionStart", "PreToolUse", "PreCompact", "PostCompact", "PostToolUse", "Stop"]
       },
       "envSignals": ["CODEX_SANDBOX", "CODEX_CI", "CODEX_THREAD_ID"],
       "projectMarkers": [".codex"],
@@ -41,7 +41,7 @@
       "hooks": {
         "supported": true,
         "configPath": ".claude/settings.json",
-        "events": ["SessionStart", "PreToolUse", "PreCompact", "PostCompact", "PostToolUse"]
+        "events": ["SessionStart", "PreToolUse", "PreCompact", "PostCompact", "PostToolUse", "Stop"]
       },
       "envSignals": ["CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT"],
       "projectMarkers": [".claude", "CLAUDE.md"],

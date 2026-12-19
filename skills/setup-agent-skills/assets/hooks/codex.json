@@ -10,7 +10,7 @@
     ],
     "PreToolUse": [
       {
-        "matcher": "^Read$",
+        "matcher": "^(Read|Bash)$",
         "hooks": [
           {"type":"command","command":"node \"/absolute/path/to/setup-agent-skills/scripts/project-hook.mjs\" before-read","timeout":10}
         ]
@@ -32,7 +32,7 @@
     ],
     "PostToolUse": [
       {
-        "matcher": "^Read$",
+        "matcher": "^(Read|Bash)$",
         "hooks": [
           {"type":"command","command":"node \"/absolute/path/to/setup-agent-skills/scripts/project-hook.mjs\" after-read","timeout":10}
         ]
@@ -41,6 +41,13 @@
         "matcher": "^apply_patch$",
         "hooks": [
           {"type":"command","command":"node \"/absolute/path/to/setup-agent-skills/scripts/project-hook.mjs\" after-edit \"/absolute/path/to/quick-check.sh\"","timeout":30}
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {"type":"command","command":"node \"/absolute/path/to/setup-agent-skills/scripts/project-hook.mjs\" stop","timeout":30}
         ]
       }
     ]

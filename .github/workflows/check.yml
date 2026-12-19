@@ -15,5 +15,5 @@ jobs:
           persist-credentials: false
       - run: |
           python3 -m venv "$RUNNER_TEMP/agent-skills"
-          "$RUNNER_TEMP/agent-skills/bin/python" -m pip install tiktoken==0.12.0
+          "$RUNNER_TEMP/agent-skills/bin/python" -m pip install -r requirements-dev.txt
       - run: make check PYTHON="$RUNNER_TEMP/agent-skills/bin/python"

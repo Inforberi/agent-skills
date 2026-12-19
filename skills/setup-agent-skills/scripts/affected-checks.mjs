@@ -1,0 +1,214 @@
+// Map uncommitted changes to the narrowest project checks. Risky areas escalate to the full check,
+// and project requirements take precedence. Prints commands, never runs them.
+import { spawnSync } from 'node:child_process';
+import { existsSync, lstatSync, readFileSync, realpathSync } from 'node:fs';
+import { dirname, join, relative, resolve, sep } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { parseArgs } from 'node:util';
+import { changedPaths, gitRoot, isDocsOnly } from './worktree.mjs';
+
+const run = (cmd, args, cwd, timeout = 60_000) =>
+  spawnSync(cmd, args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout, maxBuffer: 32 * 1024 * 1024 });
+
+const riskyPath = /(?:^|[/_.-])(?:auth\w*|oauth|session|security|permissions?|acl|rbac|payments?|billing|checkout|invoices?|crypto|secrets?|migrations?|migrate)(?:$|[/_.-])/i;
+const riskyFile = /(?:^|\/)(?:CMakeLists\.txt|go\.(?:mod|sum|work)|package\.json|package-lock\.json|pnpm-lock\.yaml|yarn\.lock|bun\.lockb?|Cargo\.(?:toml|lock)|pyproject\.toml|poetry\.lock|uv\.lock|requirements[\w-]*\.txt|Dockerfile|docker-compose\.ya?ml|Makefile|justfile)$|^\.github\/workflows\/|\.sql$/i;
+const jsFile = /\.(?:[cm]?[jt]sx?|vue|svelte)$/;
+const shellQuote = value => /^[\w./@:=+-]+$/.test(value) ? value : `'${value.replaceAll("'", "'\\''")}'`;
+
+function nearest(root, file, markers) {
+  let dir = dirname(join(root, file));
+  while (true) {
+    const marker = markers.find(name => existsSync(join(dir, name)));
+    if (marker) return { dir, marker };
+    if (dir === root || !dir.startsWith(root)) return null;
+    dir = dirname(dir);
+  }
+}
+
+function readJson(path) {
+  try { return lstatSync(path).isFile() ? JSON.parse(readFileSync(path, 'utf8')) : null; } catch { return null; }
+}
+
+function jsRunner(root, pkgDir) {
+  for (const dir of [pkgDir, root]) {
+    if (existsSync(join(dir, 'pnpm-lock.yaml'))) return { pm: 'pnpm', exec: 'pnpm exec' };
+    if (existsSync(join(dir, 'yarn.lock'))) return { pm: 'yarn', exec: 'yarn' };
+    if (existsSync(join(dir, 'bun.lock')) || existsSync(join(dir, 'bun.lockb'))) return { pm: 'bun', exec: 'bunx' };
+  }
+  return { pm: 'npm', exec: 'npx' };
+}
+
+function goTargets(moduleDir, dirs) {
+  const list = run('go', ['list', '-f', '{{.ImportPath}}\t{{.Dir}}\t{{join .Imports ","}},{{join .TestImports ","}},{{join .XTestImports ","}}', './...'], moduleDir);
+  const rel = dir => dir === moduleDir ? '.' : './' + relative(moduleDir, dir).split(sep).join('/');
+  const direct = [...dirs].map(rel);
+  if (list.status !== 0) return { packages: direct, note: 'go list недоступен: зависимые пакеты не учтены' };
+  const rows = list.stdout.trim().split('\n').filter(Boolean).map(line => {
+    const [importPath, dir, imports] = line.split('\t');
+    return { importPath, dir, imports: new Set(imports.split(',').filter(Boolean)) };
+  });
+  const changed = new Set(rows.filter(row => dirs.has(row.dir)).map(row => row.importPath));
+  const dependents = rows.filter(row => !changed.has(row.importPath) && [...changed].some(path => row.imports.has(path)));
+  if (dependents.length > 20) return { packages: ['./...'], note: `${dependents.length} зависимых пакетов: проверяется весь модуль` };
+  return { packages: [...new Set([...direct, ...dependents.map(row => rel(row.dir))])].sort() };
+}
+
+function pythonTests(root, projectDir, files, tracked) {
+  const tests = new Set();
+  for (const file of files) {
+    const name = file.split('/').at(-1).replace(/\.py$/, '');
+    if (!existsSync(join(root, file))) continue;
+    if (/^test_|_test$/.test(name)) { tests.add(file); continue; }
+    for (const candidate of tracked) {
+      const base = candidate.split('/').at(-1);
+      if ((base === `test_${name}.py` || base === `${name}_test.py`) && join(root, candidate).startsWith(projectDir + sep)) tests.add(candidate);
+    }
+  }
+  return [...tests].map(file => relative(projectDir, join(root, file)).split(sep).join('/')).sort();
+}
+
+// Follow declared workspace dependencies without executing project scripts.
+function fullChecks(root, paths, result) {
+  const detector = fileURLToPath(new URL('./detect-stack.mjs', import.meta.url));
+  const scan = run(process.execPath, [detector, '--checks-only'], root);
+  if (scan.status !== 0) {
+    result.notes.push('Нет данных о модулях. Сверь обязательные проверки с CI.');
+    result.incomplete = true;
+    return [];
+  }
+  const modules = new Map(JSON.parse(scan.stdout).modules.map(m => [m.path, m]));
+  const selected = new Set();
+  for (const file of paths) {
+    let dir = dirname(file);
+    while (!modules.has(dir) && dir !== '.') dir = dirname(dir);
+    if (modules.has(dir)) selected.add(dir);
+    while (!modules.get(dir)?.checks.length && dir !== '.') dir = dirname(dir);
+    if (modules.get(dir)?.checks.length) selected.add(dir);
+    else result.incomplete = true;
+  }
+  const consumers = new Map();
+  const names = new Map();
+  for (const [dir, module] of modules) {
+    if (!module.markers.some(path => path === 'package.json' || path.endsWith('/package.json'))) continue;
+    const pkg = readJson(join(root, dir, 'package.json'));
+    if (!pkg) continue;
+    if (typeof pkg.name === 'string') names.set(dir, pkg.name);
+    for (const name of Object.keys({ ...pkg.dependencies, ...pkg.devDependencies, ...pkg.peerDependencies, ...pkg.optionalDependencies })) {
+      if (!consumers.has(name)) consumers.set(name, []);
+      consumers.get(name).push(dir);
+    }
+  }
+  for (const dir of selected) {
+    for (const dependent of consumers.get(names.get(dir)) ?? []) selected.add(dependent);
+  }
+  if (paths.some(file => /^(?:pnpm-lock\.yaml|yarn\.lock|package-lock\.json|bun\.lockb?|go\.work|Cargo\.lock|\.github\/workflows\/)/.test(file))) {
+    result.notes.push('Общий вход: проверь область влияния по графу проекта и CI.');
+    if (!modules.get('.')?.checks.length) result.incomplete = true;
+  }
+  const full = [];
+  for (const [cwd, module] of modules) {
+    const commands = new Set(module.declaredChecks ?? []);
+    if (selected.has(cwd)) {
+      if (!module.checks.length) result.incomplete = true;
+      else commands.add(module.checks[0]);
+    } else if (cwd !== '.' && !paths.some(file => file.startsWith(cwd + '/'))) continue;
+    for (const command of commands) full.push({ cwd, command });
+  }
+  if (result.incomplete) result.notes.push('Покрытие неполное: проверь потребителей и команды проекта.');
+  return full;
+}
+
+export function plan(root, paths, { targets = true } = {}) {
+  const result = { changed: paths, docsOnly: false, targeted: [], escalate: [], notes: [], full: [] };
+  if (!paths.length) {
+    result.notes.push('Нет незакоммиченных изменений.');
+    return result;
+  }
+  if (isDocsOnly(paths)) {
+    result.docsOnly = true;
+    result.notes.push('Только документация: проверь diff и ссылки, сборка не нужна.');
+    return result;
+  }
+  for (const path of paths) {
+    if (riskyFile.test(path) || riskyPath.test(path)) result.escalate.push(path);
+  }
+  const code = paths.filter(path => !isDocsOnly([path]));
+  result.full = fullChecks(root, code, result);
+  if (!targets) return result;
+  const groups = new Map();
+  const unknown = [];
+  for (const path of code) {
+    let kind;
+    let markers;
+    if (path.endsWith('.go')) [kind, markers] = ['go', ['go.mod']];
+    else if (jsFile.test(path)) [kind, markers] = ['js', ['package.json']];
+    else if (path.endsWith('.py')) [kind, markers] = ['py', ['pyproject.toml', 'pytest.ini', 'setup.cfg', 'tox.ini']];
+    else if (path.endsWith('.rs')) [kind, markers] = ['rs', ['Cargo.toml']];
+    const owner = kind && nearest(root, path, markers);
+    if (!owner) { unknown.push(path); continue; }
+    const key = kind + '\0' + owner.dir;
+    if (!groups.has(key)) groups.set(key, { kind, dir: owner.dir, files: [] });
+    groups.get(key).files.push(path);
+  }
+  const tracked = [...groups.values()].some(group => group.kind === 'py')
+    ? run('git', ['ls-files', '-z', '--', '*.py'], root).stdout?.split('\0').filter(Boolean) ?? [] : [];
+  for (const { kind, dir, files } of groups.values()) {
+    const cwd = relative(root, dir).split(sep).join('/') || '.';
+    const local = files.map(file => relative(dir, join(root, file)).split(sep).join('/'));
+    if (kind === 'go') {
+      const dirs = new Set(files.filter(file => existsSync(join(root, file))).map(file => dirname(join(root, file))));
+      if (!dirs.size) { result.notes.push(`${cwd}: удалены только Go-файлы, нужен полный прогон модуля`); continue; }
+      const { packages, note } = goTargets(dir, dirs);
+      result.targeted.push({ cwd, command: `go test ${packages.map(shellQuote).join(' ')}` });
+      if (note) result.notes.push(`${cwd}: ${note}`);
+    } else if (kind === 'js') {
+      const pkg = readJson(join(dir, 'package.json')) ?? {};
+      const deps = { ...pkg.dependencies, ...pkg.devDependencies };
+      const { pm, exec } = jsRunner(root, dir);
+      const present = local.filter(file => existsSync(join(dir, file))).map(shellQuote);
+      if (deps.vitest && present.length) result.targeted.push({ cwd, command: `${exec} vitest related --run ${present.join(' ')}` });
+      else if (deps.jest && present.length) result.targeted.push({ cwd, command: `${exec} jest --findRelatedTests ${present.join(' ')}` });
+      else if (pkg.scripts?.test) result.targeted.push({ cwd, command: `${pm} test`, reason: 'нет раннера с выбором связанных тестов' });
+      else result.notes.push(`${cwd}: тестовый раннер не найден`);
+      if (pkg.scripts?.typecheck && local.some(file => /\.tsx?$|\.vue$|\.svelte$/.test(file))) result.targeted.push({ cwd, command: `${pm} run typecheck` });
+    } else if (kind === 'py') {
+      const tests = pythonTests(root, dir, files, tracked);
+      result.targeted.push(tests.length
+        ? { cwd, command: `pytest ${tests.map(shellQuote).join(' ')}` }
+        : { cwd, command: 'pytest', reason: 'связанные тесты не найдены по имени' });
+    } else if (kind === 'rs') {
+      const name = /^\s*\[package\][^[]*?^\s*name\s*=\s*"([^"]+)"/ms.exec(readFileSync(join(dir, 'Cargo.toml'), 'utf8'))?.[1];
+      result.targeted.push({ cwd, command: name && /^[\w-]+$/.test(name) ? `cargo test -p ${name}` : 'cargo test' });
+    }
+  }
+  if (unknown.length) result.notes.push(`Без целевой проверки: ${unknown.slice(0, 8).join(', ')}${unknown.length > 8 ? ' …' : ''}`);
+  return result;
+}
+
+function main() {
+  const { values } = parseArgs({ options: { json: { type: 'boolean' }, cwd: { type: 'string' } } });
+  const root = gitRoot(resolve(values.cwd ?? process.cwd()));
+  if (!root) throw new Error('Run inside a Git working tree');
+  const paths = changedPaths(root);
+  if (paths === null) throw new Error('git diff failed');
+  const result = plan(root, paths);
+  if (values.json) {
+    console.log(JSON.stringify(result, null, 2));
+    return;
+  }
+  const lines = [];
+  for (const item of result.targeted) lines.push(`TARGETED ${item.cwd}: ${item.command}${item.reason ? ` (${item.reason})` : ''}`);
+  const gate = result.escalate.length
+    ? `сейчас, риск: ${result.escalate.slice(0, 5).join(', ')}${result.escalate.length > 5 ? ' …' : ''}`
+    : 'по риску и правилам проекта';
+  if (!result.docsOnly) for (const item of result.full) lines.push(`FULL ${item.cwd}: ${item.command} (${gate})`);
+  for (const note of result.notes) lines.push(`NOTE ${note}`);
+  console.log(lines.join('\n') || 'NOTE Проверки не определены: используй команды модуля из CI.');
+}
+
+if (process.argv[1] && realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)) try {
+  main();
+} catch (error) {
+  console.error('affected-checks: ' + error.message);
+  process.exitCode = 1;
+}
