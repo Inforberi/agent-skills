@@ -299,6 +299,27 @@ function fileEdit(clause, code, word, exists, candidates) {
   return { rule: code, at, fileScoped: true, localKeys, packageScope: verified && filePackage(path) };
 }
 
+// Require an action on a UI transition, not two keywords somewhere in a task.
+// Only grammatical modifiers may sit between the effect and the affected surface.
+const motionProfile = { owner: 'product-ui', path: 'skills/product-ui/references/motion.md' };
+const motionSurface = '(?:ui|css|website|site|interfaces?|apps?|pages?|screens?|modals?|dialogs?|buttons?|menus?|dropdowns?|drawers?|tabs?|интерфейс[а-яё]*|сайт[а-яё]*|приложени[а-яё]*|экран[а-яё]*|страниц[а-яё]*|модальн[а-яё]* (?:окн[а-яё]*|окон)|диалог[а-яё]*|кноп[а-яё]*|меню|вклад[а-яё]*)';
+const motionEffect = '(?:animations?|transitions?|(?:reduced[- ])?motion|micro[- ]?interactions?|(?:ux|interaction)[- ]polish|анимаци[а-яё]*|переход[а-яё]*|микро[- ]?взаимодействи[а-яё]*|ux[- ]полировк[а-яё]*)';
+const motionMods = '(?:(?:the|a|an|in|on|of|for|to|between|existing|current|checkout|smooth|opening|closing|entry|exit|hover|state|при|в|на|для|у|между|плавн[а-яё]*|открыти[а-яё]*|закрыти[а-яё]*|существующ[а-яё]*) +){0,5}';
+const motionObject = new RegExp(`^${motionMods}(?:${motionSurface} +${motionMods}${motionEffect}|${motionEffect} +${motionMods}${motionSurface})(?![\\p{L}\\p{N}_])`, 'iu');
+const animatedControl = new RegExp(`^(?:animate|анимируй) +${motionMods}${motionSurface}(?![\\p{L}\\p{N}_])`, 'iu');
+function requestsUiMotion(clause) {
+  const subject = clause.replace(/^(?:(?:please|пожалуйста)\s+)?/iu, '');
+  // The target may be a depicted control rather than an interactive product.
+  if (/(?:\b(?:in|for|of|to) (?:the |an? )?(?:video|poster|screenshot|illustration|readme|documentation)\b|(?:для |на |в )(?:видео|ролик|постер|скриншот|иллюстраци|документаци))/iu.test(subject)) return false;
+  const action = /^(?:add|build|create|implement|fix|audit|check|review|verify|improve|polish|make|adjust|reduce|smooth out|добавь|реализуй|исправь|проверь|оцени|проанализируй|улучши|сделай|настрой)\s+/iu.exec(subject);
+  const target = action ? subject.slice(action[0].length) : subject;
+  // “Build an animation app” names the product, not an interaction to animate.
+  if (/^(?:(?:the|an?|new) )*(?:animation|motion) (?:apps?|websites?|sites?|pages?)\b/iu.test(target)) return false;
+  const match = (action ? motionObject : animatedControl).exec(target);
+  // “Fix the CSS animation parser” targets a parser, not the animation itself.
+  return Boolean(match && !/^ (?:pars(?:er|ing)|logs?|logging|docs?|documentation|guides?|tutorials?|articles?|labels?|copy|settings? page)\b/iu.test(target.slice(match[0].length)));
+}
+
 // Universal routing is opt-in. Unlike legacy --query, ambient stack hints cannot turn an
 // unrelated request into project work. Hints are editable, bilingual and never run tools.
 function classifyTask(text, requested, changedKeys) {
@@ -360,6 +381,7 @@ function classifyTask(text, requested, changedKeys) {
   // their artifact workflows; writing can support a later step if actually needed.
   const structuredArtifact = /(?:\.(?:csv|xlsx?|docx?|pptx?|pdf|ods|odt)(?![\p{L}\p{N}])|(?:from|using|из|на основе|по данным)\s+(?:the\s+)?(?:csv|spreadsheet|таблиц|выгрузк|датасет)|(?:в формате|as (?:a )?)\s*(?:pdf|docx|xlsx)|внешн[а-я]* отч[её]т)/iu.test(entry.firstStep);
   const interfaceCopy = /^(?:(?:please|пожалуйста)\s+)?(?:напиши|перепиши|отредактируй|улучши|создай|write|rewrite|edit|improve|create)\s+(?:(?:коротк[а-я]*|понятн[а-я]*|нов[а-я]*|ещ[её]|мне|a|the|short|clear|new|concise)\s+)*(?:текст[а-я]* (?:в интерфейсе|кнопок|для кноп[а-я]*|ошибок|в форм[еах])|ui copy|button labels?|microcopy|interface copy)/iu.test(first);
+  const uiMotion = !direct && !textOnly && !interfaceCopy && requestsUiMotion(first);
   if (!chosen && !direct && !interfaceCopy) {
     profile = domainProfile(first, 'writing');
     if (profile && structuredArtifact) { chosen = modes.get('document'); profile = null; }
@@ -398,6 +420,7 @@ function classifyTask(text, requested, changedKeys) {
       if (onecTask) {
         candidates.push({ rule: code, at: 0 });
       }
+      if (uiMotion && clause === first && !candidates.length) candidates.push({ rule: code, at: 0 });
       if (entry.review && clause === first) candidates.push({ rule: code, at: 0 });
       const file = fileEdit(clause, code, word, exists, candidates);
       if (file) candidates.push(file);
@@ -431,7 +454,8 @@ function classifyTask(text, requested, changedKeys) {
   }
   const keys = [...(chosen.key ? [chosen.key] : []), ...localKeys];
   if (packageScope?.primary && !keys.includes(packageScope.primary)) keys.push(packageScope.primary);
-  if (chosen.id === 'code' && (interfaceCopy || clauses.some(c => word(chosen.uiTarget).test(c)))) keys.push('concern:ui');
+  if (chosen.id === 'code' && uiMotion) profile = motionProfile;
+  if (chosen.id === 'code' && (uiMotion || interfaceCopy || clauses.some(c => word(chosen.uiTarget).test(c)))) keys.push('concern:ui');
   if (chosen.id === 'code' && (onec || (requested && word(hints.onec.marker).test(first)))) keys.push('lang:1c');
   if (chosen.id === 'code' && entry.review) keys.push('task:review');
   if (creativeText !== null) keys.push('task:creative-originality');
@@ -510,6 +534,9 @@ function routeSkills(approved, args, values) {
     for (const rule of routingConfig.queryTriggers ?? []) {
       // A software request about image handling is not an image-generation request.
       if (task?.intent === 'code' && rule.key === 'task:visual-assets') continue;
+      // In task mode the bundled UI reference covers motion. Don't suggest unrelated
+      // external tools for an animation keyword; explicit keys/legacy --query still work.
+      if (task && rule.key === 'task:motion') continue;
       // Parsers and authentication also have tokens. “Theme” or bare “токены”
       // is design evidence only when the requested/changed surface really is UI.
       if (task?.intent === 'code' && rule.key === 'task:design-system') {

@@ -82,6 +82,8 @@ for topic in ("bsl", "queries", "posting", "architecture", "checks"):
 SCENARIOS["api-evidence"] = (1400, [*DELIVER, "skills/setup-agent-skills/references/api-evidence.md"])
 SCENARIOS["api-source-index"] = (1800, [*DELIVER, "skills/setup-agent-skills/references/api-evidence.md", "skills/setup-agent-skills/references/source-index.md"])
 SCENARIOS["ui-copy"] = (1250, [CORE, "skills/product-ui/SKILL.md", UI + "ui-copy.md"])
+# Motion is a lazy reference, only for UI tasks that change motion/feedback.
+SCENARIOS["ui-motion"] = (1250, [CORE, "skills/product-ui/SKILL.md", UI + "motion.md"])
 SCENARIOS["professional-writing"] = (750, [CORE, "skills/professional-writing/SKILL.md"])
 for genre in ("article", "academic", "report", "business", "technical", "editing"):
     SCENARIOS[f"writing-{genre}"] = (1000, [CORE, "skills/professional-writing/SKILL.md", f"skills/professional-writing/references/{genre}.md"])
