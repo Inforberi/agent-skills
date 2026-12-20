@@ -5,13 +5,14 @@ import { existsSync, lstatSync, readFileSync, realpathSync } from 'node:fs';
 import { dirname, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
+import { contractFile, projectChecks } from './project-checks.mjs';
 import { changedPaths, gitRoot, isDocsOnly } from './worktree.mjs';
 
 const run = (cmd, args, cwd, timeout = 60_000) =>
   spawnSync(cmd, args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout, maxBuffer: 32 * 1024 * 1024 });
 
 const riskyPath = /(?:^|[/_.-])(?:auth\w*|oauth|session|security|permissions?|acl|rbac|payments?|billing|checkout|invoices?|crypto|secrets?|migrations?|migrate)(?:$|[/_.-])/i;
-const riskyFile = /(?:^|\/)(?:CMakeLists\.txt|go\.(?:mod|sum|work)|package\.json|package-lock\.json|pnpm-lock\.yaml|yarn\.lock|bun\.lockb?|Cargo\.(?:toml|lock)|pyproject\.toml|poetry\.lock|uv\.lock|requirements[\w-]*\.txt|Dockerfile|docker-compose\.ya?ml|Makefile|justfile)$|^\.github\/workflows\/|\.sql$/i;
+const riskyFile = /(?:^|\/)(?:agent-checks\.json|pom\.xml|build\.gradle(?:\.kts)?|settings\.gradle(?:\.kts)?|[^/]+\.(?:csproj|sln|slnx)|CMakeLists\.txt|go\.(?:mod|sum|work)|package\.json|package-lock\.json|pnpm-lock\.yaml|yarn\.lock|bun\.lockb?|Cargo\.(?:toml|lock)|pyproject\.toml|poetry\.lock|uv\.lock|requirements[\w-]*\.txt|Dockerfile|docker-compose\.ya?ml|Makefile|justfile)$|^\.github\/workflows\/|\.sql$/i;
 const jsFile = /\.(?:[cm]?[jt]sx?|vue|svelte)$/;
 export const shellQuote = value => /^[\w./@:=+-]+$/.test(value) ? value : `'${value.replaceAll("'", "'\\''")}'`;
 
@@ -106,10 +107,6 @@ function detectedModules(root, result) {
 // Follow declared workspace dependencies without executing project scripts.
 function fullChecks(root, paths, result, modules) {
   const selected = new Set();
-  for (const module of modules.values()) if (module.unresolvedCI?.length) {
-    result.incomplete = true;
-    result.notes.push('Не определены все проверки CI: ' + module.unresolvedCI.join(', '));
-  }
   for (const file of paths) {
     let dir = dirname(file);
     while (!modules.has(dir) && dir !== '.') dir = dirname(dir);
@@ -146,15 +143,45 @@ function fullChecks(root, paths, result, modules) {
   for (const dir of selected) {
     for (const dependent of consumers.get(names.get(dir)) ?? []) selected.add(dependent);
   }
+  const aggregate = modules.get('.')?.workspaceChecks?.length;
   if (paths.some(file => /^(?:pnpm-lock\.yaml|yarn\.lock|package-lock\.json|bun\.lockb?|go\.work|Cargo\.lock|\.github\/workflows\/)/.test(file))) {
     result.notes.push('Общий вход: проверь область влияния по графу проекта и CI.');
     const rootModule = modules.get('.');
     if (!rootModule?.checks.length) result.incomplete = true;
     // A package-local lint is not evidence for consumers of a workspace-wide input.
     // An explicitly declared root aggregate is authoritative; otherwise conservatively check each module.
-    if (!rootModule?.declaredChecks?.some(cmd => / (?:check|ci|verify)(?::all)?$/.test(cmd))) {
+    if (!aggregate) {
       for (const [dir, mod] of modules) if (mod.checks.length || Object.keys(mod.stacks).length) selected.add(dir);
     }
+  }
+  // Nearest-directory ownership is not evidence that siblings cannot depend on it.
+  // Only the npm workspace graph below has known cross-directory edges; unknown graphs stay partial.
+  const scopes = [...modules].filter(([, m]) => m.checks.length || Object.keys(m.stacks).some(s => !['github-actions','gitlab-ci'].includes(s)));
+  const npmGraph = scopes.length > 1 && scopes.every(([dir]) => names.has(dir)) && new Set(names.values()).size === names.size;
+  if (!aggregate && !npmGraph && scopes.some(([d]) => selected.has(d)) && scopes.some(([d]) => !selected.has(d))) {
+    result.incomplete = true;
+    result.notes.push('Межмодульные зависимости не подтверждены: сверь потребителей или объяви общий gate.');
+  }
+  // Do not mistake a passing library command for verification of its consumers.
+  // We have no MSBuild evaluator; conditional imports and references cannot be resolved from filenames.
+  const dotnet = [...modules].filter(([, m]) => Object.hasOwn(m.stacks, 'dotnet'));
+  if (!aggregate && dotnet.length && (dotnet.some(([dir]) => selected.has(dir)) || paths.some(p => /\.(?:csproj|slnx?|props|targets)$/i.test(p)))) {
+    for (const [dir] of dotnet) selected.add(dir);
+    result.incomplete = true;
+    result.notes.push('MSBuild: проверь тестовые проекты и импорты; граф не подтверждён.');
+  }
+  const rust = [...modules].filter(([, m]) => Object.hasOwn(m.stacks, 'rust'));
+  const workspace = [];
+  if (!aggregate && rust.length > 1 && (rust.some(([dir]) => selected.has(dir)) || paths.some(p => /(?:^|\/)Cargo\.(?:toml|lock)$/.test(p)))) {
+    for (const [dir] of rust) {
+      if (dir !== '.' && !paths.some(p => p === dir || p.startsWith(dir + '/'))) continue;
+      const manifest = join(root, dir, 'Cargo.toml');
+      if (lstatSync(manifest, {throwIfNoEntry:false})?.isFile()
+          && /^\s*\[workspace\]\s*(?:#.*)?$/m.test(readFileSync(manifest, 'utf8')))
+        workspace.push({cwd:dir, command:'cargo test --workspace'});
+    }
+    result.incomplete = true;
+    result.notes.push('Cargo: сверь состав workspace и внешних потребителей; граф не подтверждён.');
   }
   const full = [];
   for (const [cwd, module] of modules) {
@@ -169,7 +196,9 @@ function fullChecks(root, paths, result, modules) {
     for (const command of commands) full.push({ cwd, command });
   }
   if (result.incomplete) result.notes.push('Покрытие неполное: проверь потребителей и команды проекта.');
-  return full;
+  // --workspace includes workspace members, even when default-members narrows plain cargo test.
+  // Keep selected leaves too: a nested crate can be explicitly excluded from the workspace.
+  return [...full.filter(item => item.command !== 'cargo test' || !workspace.some(w => w.cwd === item.cwd)), ...workspace];
 }
 
 export function plan(root, paths, { targets = true } = {}) {
@@ -188,7 +217,41 @@ export function plan(root, paths, { targets = true } = {}) {
   }
   const code = paths.filter(path => !isDocsOnly([path]));
   const modules = detectedModules(root, result);
-  result.full = fullChecks(root, code, result, modules);
+  let spec;
+  try { spec = projectChecks(root, code, shellQuote); }
+  catch (error) {
+    result.incomplete = true;
+    result.notes.push(`${contractFile}: некорректная декларация (${error instanceof SyntaxError ? 'invalid JSON' : error.message}).`);
+  }
+  if (!spec && code.includes(contractFile)) {
+    result.incomplete = true;
+    result.notes.push(`${contractFile}: изменён или удалён; заново установи область обязательных проверок.`);
+  }
+  const missing = spec?.uncovered ?? code;
+  if (spec && missing.length) {
+    result.incomplete = true;
+    result.notes.push(`${contractFile}: путь вне объявленных областей: ${missing.slice(0, 3).join(', ')}.`);
+  }
+  const full = missing.length ? fullChecks(root, missing, result, modules) : [];
+  const active = new Set(['.']);
+  for (const path of [...code, ...full.map(g => g.cwd), ...(spec?.selected ?? [])]) {
+    for (let dir = path; !active.has(dir); dir = dirname(dir)) active.add(dir);
+  }
+  for (const [dir, mod] of modules) {
+    for (const source of mod.unresolvedCI ?? []) {
+      result.incomplete = true;
+      result.notes.push('Не определены все проверки CI: ' + source);
+    }
+    if (!active.has(dir)) continue;
+    // A project contract supplements, never silently disables, independent CI / AGENTS requirements.
+    if (spec) for (const command of mod.declaredChecks ?? []) full.push({cwd:dir, command});
+    for (const item of mod.manualChecks ?? []) {
+      if (spec?.full.some(g => g.cwd === dir && g.command === item.command)) continue;
+      result.incomplete = true;
+      result.notes.push(`Проверка требует сверки: ${item.file}:${item.line}.`);
+    }
+  }
+  result.full = [...new Map([...full, ...(spec?.full ?? [])].map(g => [JSON.stringify([g.cwd,g.command]),g])).values()];
   if (!targets) return result;
   const groups = new Map();
   const unknown = [];
@@ -261,7 +324,7 @@ function main() {
   const gate = result.escalate.length
     ? `сейчас, риск: ${result.escalate.slice(0, 5).join(', ')}${result.escalate.length > 5 ? ' …' : ''}`
     : 'по риску и правилам проекта';
-  if (!result.docsOnly) for (const item of result.full) lines.push(`FULL ${item.cwd}: ${item.command} (${gate})`);
+  if (!result.docsOnly) for (const item of result.full) lines.push(`${result.incomplete ? 'CANDIDATE' : 'FULL'} ${item.cwd}: ${item.command} (${gate})`);
   for (const note of result.notes) lines.push(`NOTE ${note}`);
   console.log(lines.join('\n') || 'NOTE Проверки не определены: используй команды модуля из CI.');
 }

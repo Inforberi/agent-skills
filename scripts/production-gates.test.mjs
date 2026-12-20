@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import test from 'node:test';
@@ -208,4 +208,117 @@ test('Markdown skill companions require verification; ordinary README remains do
   const plan = r.json('affected-checks','--json');
   assert.equal(plan.docsOnly,false); assert.deepEqual(plan.full,[{cwd:'.',command:'make check'}]);
   assert.notEqual(r.cli('quiet-run','--','make','check').status,0);
+});
+
+test('Cargo member success does not prove a sibling consumer: plan workspace, keep ledger PARTIAL', t => {
+  const r = fixture(t);
+  r.put('Cargo.toml', '[workspace]\nmembers=["calc","viewer"]\ndefault-members=["calc"]\n');
+  r.put('calc/Cargo.toml','[package]\nname="calc"\nversion="0.1.0"\n');
+  r.put('viewer/Cargo.toml','[package]\nname="viewer"\nversion="0.1.0"\n[dependencies]\ncalc={path="../calc"}\n');
+  r.put('calc/src/lib.rs','pub fn value() -> u32 {1}'); r.put('calc/Makefile','check:\n\t@true\n');
+  r.put('viewer/src/main.rs','fn main(){ let _: u32 = calc::value(); }'); r.commit();
+  r.put('calc/src/lib.rs','pub fn value() -> String {"1".into()}');
+  const p = r.json('affected-checks','--json');
+  assert.equal(p.incomplete,true); assert.ok(p.full.some(c => c.cwd==='.' && c.command==='cargo test --workspace'));
+  assert.ok(p.targeted.some(c => c.cwd==='calc' && c.command==='cargo test -p calc'));
+  assert.match(r.cli('affected-checks').stdout,/^CANDIDATE /m);
+  assert.equal(r.cli('quiet-run','--cwd','calc','--','make','check').status,0);
+  assert.equal(JSON.parse(readFileSync(join(r.cwd,'.agent/last-check.json'))).verification,'PARTIAL');
+});
+
+test('MSBuild library gate is not proof of its downstream test project', t => {
+  const r = fixture(t);
+  r.put('src/Calc/Calc.csproj','<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><TargetFramework>net8.0</TargetFramework></PropertyGroup></Project>');
+  r.put('src/Calc/Calc.cs','public class Calc { public static int Value()=>1; }');
+  r.put('tests/Calc.Tests.csproj','<Project Sdk="Microsoft.NET.Sdk"><ItemGroup><ProjectReference Include="../src/Calc/Calc.csproj"/></ItemGroup></Project>');
+  r.put('src/Calc/AGENTS.md','Local check: `make check`.'); r.put('src/Calc/Makefile','check:\n\t@true\n'); r.commit();
+  r.put('src/Calc/Calc.cs','public class Calc { public static int Value()=>2; }');
+  const p=r.json('affected-checks','--json');
+  assert.equal(p.incomplete,true); assert.ok(p.full.some(c => c.cwd==='tests' && c.command==='dotnet test'));
+  assert.equal(r.cli('quiet-run','--cwd','src/Calc','--','make','check').status,0);
+  assert.equal(JSON.parse(readFileSync(join(r.cwd,'.agent/last-check.json'))).verification,'PARTIAL');
+});
+
+test('Java/Kotlin commands must be declared; opaque builds retain CI evidence', t => {
+  const r=fixture(t);
+  r.put('pom.xml','<project/>'); r.put('Item.java','class Item {}'); r.commit(); r.put('Item.java','class Item {int n;}');
+  for (const cmd of ['mvn -B verify','./mvnw -q test','./gradlew --no-daemon :app:check','ctest --preset production']) {
+    r.put('.github/workflows/test.yml','jobs:\n  build:\n    steps:\n      - run: '+cmd+'\n');
+    const p=r.json('affected-checks','--json'); assert.ok(p.full.some(x=>x.command===cmd),cmd);
+  }
+  r.put('.github/workflows/test.yml','jobs:\n  build:\n    steps:\n      - run: |\n          custom-verify --backend foo\n');
+  const opaque=r.json('affected-checks','--json'); assert.equal(opaque.incomplete,true);
+  assert.match(opaque.notes.join(' '),/\.github\/workflows\/test.yml/);
+});
+
+const contract = (r,spec) => r.put('agent-checks.json',JSON.stringify({version:1,...spec}));
+test('declared custom C++ gate really detects the regression; exact argv can recover PASS', {skip:spawnSync('c++',['--version']).status!==0}, t=>{
+  const r=fixture(t);
+  r.put('CMakeLists.txt','cmake_minimum_required(VERSION 3.16)\nproject(calc LANGUAGES CXX)\nadd_executable(calc main.cpp)\n');
+  r.put('AGENTS.md','Run `sh tools/verify.sh`.');
+  r.put('tools/verify.sh','set -eu\nc++ main.cpp -o .git/test-bin\n.git/test-bin\n');
+  r.put('main.cpp','int main(){return 0;}'); r.commit();
+  r.put('main.cpp','int main(){return 1;}');
+  const unknown=r.json('affected-checks','--json'); assert.equal(unknown.incomplete,true); assert.match(unknown.notes.join(' '), /AGENTS\.md:1/);
+  contract(r,{modules:[],workspaceChecks:[['sh','tools/verify.sh']]});
+  const p=r.json('affected-checks','--json');assert.ok(!p.incomplete); assert.deepEqual(p.full.map(x=>x.argv),[['sh','tools/verify.sh']]);
+  assert.equal(r.cli('quiet-run','--','sh','tools/verify.sh').status,1);
+  assert.equal(JSON.parse(readFileSync(join(r.cwd,'.agent/last-check.json'))).verification,'FAIL');
+  r.put('main.cpp','int main(){return 0;} // fixed'); assert.equal(r.check('sh','tools/verify.sh'),'PASS');
+});
+
+test('portable graph closes transitive dependents, preserves CI, excludes unrelated checks, never runs wrappers while planning', t=>{
+  const r=fixture(t);
+  const modules=[['lib',[]],['middle',['lib']],['app',['middle']],['sibling',[]]].map(([path,dependsOn])=>{
+    r.put(path+'/tool','#!/bin/sh\ntest "$1" = "two words" || exit 2\nprintf %s invoked > ../.git/wrapped\n');
+    chmodSync(join(r.cwd,path,'tool'),0o755);
+    return {path,dependsOn,checks:[['./tool','two words']]};
+  });
+  contract(r,{modules}); r.put('Makefile','lint:\n\t@true\n');
+  r.put('.github/workflows/check.yml','jobs:\n  ci:\n    steps:\n      - run: make lint\n');
+  r.put('lib/file.unknown','1'); r.commit(); r.put('lib/file.unknown','2');
+  const p=r.json('affected-checks','--json');assert.ok(!p.incomplete);
+  assert.deepEqual(p.full.map(x=>x.cwd).sort(),['.','app','lib','middle']);
+  assert.ok(!existsSync(join(r.cwd,'.git/wrapped')));assert.equal(r.check('make','lint'),'PARTIAL');
+  for (const [i,dir] of ['lib','middle','app'].entries()){
+    assert.equal(r.cli('quiet-run','--cwd',dir,'--','./tool','two words').status,0);
+    assert.equal(JSON.parse(readFileSync(join(r.cwd,'.agent/last-check.json'))).verification,i===2?'PASS':'PARTIAL');
+  }
+  r.put('orphan.unknown','3');assert.equal(r.json('affected-checks','--json').incomplete,true);
+  assert.equal(r.check('make','lint'),'PARTIAL');
+});
+
+test('malformed check contracts never permit PASS for a fallback check',t=>{
+  const r=fixture(t);r.put('Makefile','lint:\n\t@true\n');r.put('lib/file','1');r.put('wrapper','echo check');r.commit();
+  const valid={path:'lib',dependsOn:[],checks:[['make','lint']]};
+  for (const mod of [{...valid,path:'../lib'},{...valid,path:'/tmp'},{...valid,dependsOn:['missing']},{...valid,checks:['make lint']},
+    {...valid,checks:[['sh','-c','echo ignored']]},{...valid,checks:[['../wrapper']]},{...valid,checks:[['./nonexistent']]},{...valid,checks:[['make','x\ny']]}]){
+    contract(r,{modules:[mod]}); const p=r.json('affected-checks','--json');assert.equal(p.incomplete,true,JSON.stringify(mod));assert.match(p.notes.join(' '),/agent-checks\.json/);
+  }
+  symlinkSync(join(r.cwd,'lib'),join(r.cwd,'linked'),'dir');contract(r,{modules:[{...valid,path:'linked'}]});
+  assert.equal(r.json('affected-checks','--json').incomplete,true); assert.equal(r.check('make','lint'),'PARTIAL');
+});
+
+test('C without a language manifest keeps its genuine Make gate', {skip:spawnSync('cc',['--version']).status!==0},t=>{
+  const r=fixture(t); r.put('Makefile','verify:\n\t@cc plain.c -o .git/check-c\n\t@.git/check-c\n'); r.put('plain.c','int main(void){return 0;}');r.commit();
+  r.put('plain.c','int main(void){return 1;}');assert.deepEqual(r.json('affected-checks','--json').full,[{cwd:'.',command:'make verify'}]);
+  assert.notEqual(r.cli('quiet-run','--','make','verify').status,0);r.put('plain.c','int main(void){return 0;} // fixed');assert.equal(r.check('make','verify'),'PASS');
+});
+
+test('unknown build graph cannot be closed by a root target name; an explicitly scoped declaration can',t=>{
+  const r=fixture(t);
+  for(const name of ['lib','app'])r.put(name+'/Makefile','check:\n\t@true\n');
+  r.put('AGENTS.md','Run `make check`.'); r.put('Makefile','check:\n\t@true\n');r.put('lib/tool.elm','1');r.commit();
+  r.put('lib/tool.elm','2');let p=r.json('affected-checks','--json');assert.equal(p.incomplete,true);
+  assert.equal(r.check('make','check'),'PARTIAL');
+  r.put('AGENTS.md','Workspace verification: `make check`.'); p=r.json('affected-checks','--json');assert.ok(!p.incomplete);
+  r.put('AGENTS.md','Run `make check`.');r.put('pnpm-lock.yaml','lockfileVersion: "9"');
+  assert.ok(r.json('affected-checks','--json').full.some(c=>c.cwd==='app'));
+});
+
+test('an ignored local contract cannot determine verification for other tracked code',t=>{
+  const r=fixture(t);r.put('.gitignore','.agent/\nagent-checks.json\n');r.put('Makefile','check:\n\t@true\n');r.put('a.c','old');r.commit();
+  r.put('a.c','new');contract(r,{modules:[],workspaceChecks:[['echo','OK']]});
+  const p=r.json('affected-checks','--json');assert.equal(p.incomplete,true);assert.ok(!p.full.some(c=>c.command==='echo OK'));
+  assert.equal(r.check('make','check'),'PARTIAL');
 });

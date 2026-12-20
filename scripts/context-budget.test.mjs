@@ -54,9 +54,7 @@ test('scoped checks preserve owner CWD and never silently cover unknown targets'
   const repo = fixture(t);
   const files = ['apps/a/src/index.js', 'apps/a/src/view.js', 'services/b/index.js'];
   for (const file of [...files, 'tool.js']) repo.put(file, 'export const value = 2;');
-  repo.put('.agent/stack.json', JSON.stringify({ modules: [
-    { path: 'apps/a', checks: ['npm run test'] }, { path: 'services/b', checks: ['npm run test'] },
-  ] }));
+  for (const cwd of ['apps/a', 'services/b']) repo.put(cwd + '/package.json', JSON.stringify({ scripts: { test: 'node --test' } }));
   const r = repo.run('context-pack', ['--json', ...files, 'tool.js']);
   assert.equal(r.status, 0, r.stderr);
   const parsed = JSON.parse(r.stdout);
@@ -71,9 +69,12 @@ test('compact session recovers NEXT and CHECK before verbose state, git and stac
   const repo = fixture(t);
   execFileSync('git', ['init', '-q'], { cwd: repo.cwd });
   for (let i = 0; i < 20; i++) repo.put('verbose-' + String(i) + '-'.repeat(90) + '.js', 'export function x() {}');
-  repo.put('.agent/task-state.md', ['STATUS: in_progress', ...Array(25).fill('Решение: ' + 'а'.repeat(180)),
-    '- CHECK: запуск smoke через CLI', '- NEXT: проверить общую очередь'].join('\n'));
-  const r = repo.run('project-hook', ['session'], { cwd: repo.cwd, source: 'compact', hook_event_name: 'SessionStart' });
+  const notes = ['STATUS: in_progress', ...Array(25).fill('Решение: ' + 'а'.repeat(180)),
+    '- CHECK: запуск smoke через CLI', '- NEXT: проверить общую очередь'].join('\n');
+  const cli = fileURLToPath(new URL('../skills/setup-agent-skills/scripts/task-state.mjs', import.meta.url));
+  const saved = spawnSync(process.execPath, [cli,'save','--task','queue','--session','owner'], {cwd:repo.cwd,input:notes,encoding:'utf8'});
+  assert.equal(saved.status,0,saved.stderr);
+  const r = repo.run('project-hook', ['session'], { cwd: repo.cwd, session_id:'owner', source:'compact', hook_event_name:'SessionStart' });
   assert.equal(r.status, 0, r.stderr);
   const result = JSON.parse(r.stdout).hookSpecificOutput.additionalContext;
   assert.ok(result.length <= 2400);

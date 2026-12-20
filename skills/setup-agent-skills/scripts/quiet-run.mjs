@@ -74,7 +74,8 @@ function recordCheck(before, cwd, command, result) {
     let verification = !after || !print || result.error ? 'BLOCKED' : !stable ? 'STALE' : !ok ? 'FAIL' : 'PARTIAL';
     let failedTargets = previous?.version === 2 && Array.isArray(previous.failedTargets) ? previous.failedTargets : [];
     if (!paths?.length) failedTargets = [];
-    if (stable && paths.length && (/^[a-z0-9.-]+$/i.test(command[0]) || failedTargets.length)) {
+    // Only an exact argv + cwd match in the independently derived plan can yield PASS (wrappers included).
+    if (stable && paths.length && (!command[0].startsWith('/') || failedTargets.length)) {
       const key = command.map(shellQuote).join(' ');
       const pending = failedTargets.findIndex(item => item.cwd === scope && item.command === key);
       const changed = previous?.fingerprint !== print;

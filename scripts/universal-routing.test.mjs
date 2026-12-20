@@ -282,3 +282,74 @@ test('official legal rule in supplied records is research, not a coding or brows
   assert.equal(route('Добавь поле штрафа в API').intent, 'code');
   assert.equal(route('Что такое штраф?').intent, 'direct');
 });
+
+test('named project edits use a generic code route across languages without reading a project stack', t => {
+  const { cwd, route } = fixture(t);
+  mkdirSync(join(cwd, 'src'));
+  // An unrelated Go service and web UI in the same workspace must not bleed into this task.
+  writeFileSync(join(cwd, 'go.mod'), 'module sibling\n');
+  writeFileSync(join(cwd, 'package.json'), '{"dependencies":{"next":"1"}}');
+  for (const [file, prompt] of [
+    ['Calc.cs', 'Исправь Calc.cs'], ['Item.java', 'Исправь Item.java'],
+    ['src/main.cpp', 'Исправь src/main.cpp'], ['Activity.kt', 'Fix crash in Activity.kt'],
+    ['View.swift', 'Patch View.swift'], ['index.php', 'Edit index.php'],
+    ['state.lua', 'Fix state.lua'], ['integral.f90', 'Исправь integral.f90'],
+    ['custom.myDSL', 'Only edit custom.myDSL.'], ['src/Feature X.privateDSL', 'Fix `src/Feature X.privateDSL`'],
+    ['Toolfile', 'Fix `Toolfile`'],
+  ]) {
+    writeFileSync(join(cwd, file), 'fixture\n');
+    const d = route(prompt, 'lang:go', 'framework:nextjs');
+    assert.equal(d.intent, 'code', prompt);
+    assert.equal(d.useProjectContext, true, prompt);
+    assert.deepEqual(d.skills, [], prompt);
+    assert.deepEqual(d.integrations, [], prompt);
+    assert.deepEqual(d.suggestedFinds, [], prompt);
+  }
+  assert.deepEqual(route('Update Item.java to avoid a deprecated API', 'lang:go').skills, []);
+  assert.equal(route('Only edit custom.myDSL.').contextLevel, 'local');
+  const risk = route('Only edit Calc.cs.', '--changed-key', 'concern:security');
+  assert.equal(risk.contextLevel, 'extended');
+  assert.deepEqual(risk.skills, ['deliver-feature']);
+});
+
+test('missing file requires technical intent or an override; named-path fallback never follows symlinks', t => {
+  const { cwd, route } = fixture(t);
+  const external = mkdtempSync(join(tmpdir(), 'outside-route-'));
+  t.after(() => rmSync(external, { force: true, recursive: true }));
+  writeFileSync(join(external, 'external.unknown'), 'not part of project');
+  symlinkSync(join(external, 'external.unknown'), join(cwd, 'link.custom'));
+  symlinkSync(external, join(cwd, 'linked-directory'));
+  mkdirSync(join(cwd, 'folder.custom'));
+  writeFileSync(join(cwd, '.secret.cfg'), 'irrelevant');
+  for (const q of [
+    'Исправь Missing.privateLang', 'Edit link.custom', 'Edit linked-directory/external.unknown',
+    'Edit folder.custom', 'Fix .secret.cfg', 'Edit ' + join(external, 'external.unknown'),
+    'Edit ../external.unknown', 'Edit https://example.com/a.unknown',
+  ]) assert.equal(route(q, 'lang:go').intent, 'direct', q);
+  assert.equal(route('Patch a compiler error in missing.myLanguage').intent, 'code');
+  assert.equal(route('Fix crash in Activity.kt').intent, 'code');
+  assert.equal(route('Исправь ошибку компиляции в Missing.дсл').intent, 'code');
+  assert.equal(route('Fix crash in airplane').intent, 'direct');
+  assert.equal(route('Implement a parser for a new dialect').intent, 'code');
+  assert.equal(route('Напиши парсер для расчётов на новом языке').intent, 'code');
+  assert.equal(route('Edit missing.custom', '--intent', 'code').intent, 'code');
+});
+
+test('existing paths are not permission or intent to work on a software project', t => {
+  const { cwd, route } = fixture(t);
+  for (const file of ['Item.java', 'portrait.png', 'rows.csv', 'brief.md', 'report.pdf', 'photo.jpg']) {
+    writeFileSync(join(cwd, file), '');
+  }
+  for (const [query, expected] of [
+    ['Edit the portrait in portrait.png', 'image'], ['Edit rows.csv', 'document'],
+    ['Edit report.pdf', 'document'], ['Edit brief.md', 'direct'],
+    ['Fix photo.jpg', 'direct'], ['Edit headshot.png', 'image'], ['Translate Item.java into English', 'direct'], ['Explain how to fix Item.java', 'direct'],
+    ['Напиши инструкцию как исправить Item.java', 'direct'],
+    ['Не меняй Item.java; составь отчёт', 'document'], ['Item.java', 'direct'],
+  ]) {
+    const d = route(query, 'lang:go', 'framework:nextjs', '--changed-key', 'concern:security');
+    assert.equal(d.intent, expected, query);
+    assert.equal(d.useProjectContext, false, query);
+    assert.ok(!d.skills.includes('go-backend') && !d.skills.includes('nextjs'), query);
+  }
+});

@@ -6,7 +6,9 @@ import { spawnSync } from 'node:child_process';
 import { lstatSync, realpathSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync } from 'node:fs';
 import { relative, dirname, join, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
-import { changedPaths, gitRoot } from './worktree.mjs';
+import { createHash } from 'node:crypto';
+import { readIndex, writeIndex } from './index-cache.mjs';
+import { gitRoot } from './worktree.mjs';
 
 const options = { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 20_000, maxBuffer: 32 * 1024 * 1024 };
 const git = (root, args) => {
@@ -136,90 +138,140 @@ export function archiveChange(root, name, now = new Date()) {
 }
 
 const languages = [
-  { ext: /\.go$/, defs: [/^func\s+(?:\([^)]*\)\s*)?([A-Za-z_]\w*)/, /^type\s+([A-Za-z_]\w*)/, /^(?:var|const)\s+([A-Z]\w*)/] },
-  { ext: /\.(?:[cm]?[jt]sx?)$/, defs: [
-    /^export\s+(?:default\s+)?(?:async\s+)?(?:function\*?|class|interface|type|enum|const|let|var)\s+([A-Za-z_$][\w$]*)/,
-    /^(?:async\s+)?(?:function\*?|class|interface|type|enum)\s+([A-Za-z_$][\w$]*)/,
-  ] },
-  { ext: /\.py$/, defs: [/^(?:async\s+)?def\s+([A-Za-z_]\w*)/, /^class\s+([A-Za-z_]\w*)/] },
-  { ext: /\.rs$/, defs: [/^(?:pub(?:\([^)]*\))?\s+)?(?:async\s+)?(?:fn|struct|enum|trait|type|const|mod)\s+([A-Za-z_]\w*)/, /^impl(?:<[^>]*>)?\s+(?:[\w:]+\s+for\s+)?([A-Za-z_]\w*)/] },
+  { ext: /\.go$/i, defs: [/^func\s+(?:\([^)]+\)\s*)?([A-Za-z_]\w*)/, /^type\s+([A-Za-z_]\w*)/, /^(?:var|const)\s+([A-Z]\w*)/] },
+  { ext: /\.[cm]?[jt]sx?$/i, defs: [/^(?:export\s+(?:default\s+)?)?(?:async\s+)?(?:function\*?|class|interface|type|enum)\s+([A-Za-z_$][\w$]*)/, /^export\s+(?:const|let|var)\s+([A-Za-z_$][\w$]*)/] },
+  { ext: /\.py$/i, defs: [/^(?:async\s+)?def\s+([A-Za-z_]\w*)/, /^class\s+([A-Za-z_]\w*)/] },
+  { ext: /\.rs$/i, defs: [/^(?:pub(?:\([^)]*\))?\s+)?(?:async\s+)?(?:fn|struct|enum|trait|type|const|mod)\s+([A-Za-z_]\w*)/, /^impl(?:<[^>]*>)?\s+(?:[\w:]+\s+for\s+)?([A-Za-z_]\w*)/] },
+  // Conservative type-header hints only, not a native parser for these languages.
+  { ext: /\.(?:java|cs|cpp|cc|cxx|hh|hpp|hxx|h|kt|swift)$/i,
+    defs: [/^\s*(?:(?:public|private|internal|protected|static|abstract|final|sealed|partial|data|open)\s+)*(?:class|interface|record|struct|enum(?:\s+class)?|protocol)\s+([A-Za-z_]\w*)/] },
 ];
-const skip = /(?:^|\/)(?:node_modules|vendor|dist|build|target|\.next|coverage|generated|__generated__|testdata|fixtures?)\/|\.(?:pb|gen|min)\.\w+$|_gen\.go$|\.d\.ts$/;
-const maxFiles = 4000;
-const maxBytes = 256 * 1024;
+const excluded = /(?:^|\/)(?:\.agent|node_modules|vendor|dist|build|target|\.next|coverage|generated|__generated__|testdata|fixtures?)\/|\.(?:pb|gen|min)\.\w+$|_gen\.go$|\.d\.ts$/;
+const maxFiles = 4000, maxBytes = 256 * 1024, scanBytes = 32 * 1024 * 1024;
+const prefixOf = (scope, path) => scope === '.' || scope === path || path.startsWith(scope + '/');
+const printable = path => /[\x00-\x1f\x7f]/.test(path) ? JSON.stringify(path) : path;
+
+// Lexical reference hints affect ordering only; neither source bodies nor literal values go to disk.
+function wordId(word) {
+  let n = 2166136261;
+  for (let i = 0; i < word.length; i++) n = Math.imul(n ^ word.charCodeAt(i), 16777619);
+  return n >>> 0;
+}
+function indexText(text, patterns) {
+  const defs = [], words = new Set();
+  for (const match of text.matchAll(/[A-Za-z_$][\w$]{2,}/g)) {
+    if (words.size >= 1024) break;
+    words.add(wordId(match[0]));
+  }
+  let truncated = false;
+  const lines = text.split(/\r?\n/);
+  for (let i = 0; i < lines.length; i++) {
+    for (const pattern of patterns) {
+      const match = pattern.exec(lines[i]);
+      if (!match) continue;
+      if (defs.length >= 512) { truncated = true; break; }
+      // Keep only declaration keywords and identifier. Never cache the full source line.
+      const prefix = match[0].slice(0, -match[1].length);
+      const kind = prefix.match(/\b(?:export|default|async|function|class|type|interface|enum|const|var|let|func|def|fn|struct|trait|mod|impl|record|protocol)\b/g)?.join(' ') ?? '';
+      defs.push({ name: match[1], line: i + 1, kind });
+      break;
+    }
+    if (truncated) break;
+  }
+  return { defs, words: [...words], truncated };
+}
+function inventory(root, scopes) {
+  const args = ['--', ...(scopes.length ? scopes : ['.'])];
+  const query = command => {
+    const out = git(root, ['--literal-pathspecs', ...command, ...args]);
+    if (out === null) throw new Error('Git inventory failed or exceeded its limit; narrow the scope.');
+    return out.split('\0').filter(Boolean);
+  };
+  const tracked = new Map(), dirty = new Set();
+  for (const row of query(['ls-files', '-v', '--stage', '-z'])) {
+    const tab = row.indexOf('\t'), path = row.slice(tab + 1);
+    // Don't fast-path skip-worktree, assume-unchanged or conflicted index entries.
+    const oid = /^H 100(?:644|755) ([0-9a-f]+) 0$/.exec(row.slice(0, tab))?.[1];
+    tracked.set(path, oid);
+  }
+  for (const row of query(['status', '--porcelain=v1', '-z', '--no-renames', '--untracked-files=all'])) dirty.add(row.slice(3));
+  return { tracked, dirty, paths: new Set([...tracked.keys(), ...dirty]) };
+}
 
 export function symbols(root, scopes = [], { budget = 1000, focus = [] } = {}) {
-  const listed = git(root, ['ls-files', '-z', '--cached', '--others', '--exclude-standard', '--', ...(scopes.length ? scopes : ['.'])]);
-  if (listed === null) throw new Error('git ls-files failed');
-  const focused = path => focus.some(prefix => path === prefix || path.startsWith(prefix.replace(/\/?$/, '/')));
-  const dirty = new Set(changedPaths(root) ?? []);
-  const nearby = new Set([...focus, ...dirty].map(dirname));
-  const priority = path => focused(path) ? 3 : dirty.has(path) ? 2 : nearby.has(dirname(path)) ? 1 : 0;
-  const candidates = listed.split('\0').filter(path => path && !skip.test(path) && languages.some(lang => lang.ext.test(path)));
-  const files = candidates.map(path => ({ path, rank: priority(path) })).sort((a,b) => b.rank - a.rank)
-    .slice(0, maxFiles).map(item => item.path);
-  const parsed = [];
-  let remaining = 32 * 1024 * 1024;
+  const { tracked, dirty, paths } = inventory(root, scopes);
+  const candidates = [...paths].filter(path => !excluded.test(path));
+  const focused = path => focus.some(scope => prefixOf(scope, path));
+  const neighbors = new Set(focus.map(dirname));
+  const priority = path => focused(path) ? 3 : dirty.has(path) ? 2 : neighbors.has(dirname(path)) ? 1 : 0;
+  // A focused lookup reads only named paths/subtrees and their same-directory neighbors.
+  const relevant = candidates.filter(path => !focus.length || focused(path) || neighbors.has(dirname(path)));
+  relevant.sort((a,b) => priority(b) - priority(a) || a.localeCompare(b));
+  const files = relevant.slice(0, maxFiles), parsed = [];
+  const coverage = { excluded: paths.size - candidates.length, outsideFocus: candidates.length - relevant.length,
+    fileLimit: relevant.length - files.length, byteLimit: 0, unavailable: 0, pathOnly: 0, unsupported: 0, noDeclarations: 0, partialSymbols: 0 };
+  const cache = readIndex(root, 'project-map.json', 1);
+  let changed = false, remaining = scanBytes, cacheHits = 0, sourceReads = 0, sourceBytes = 0;
+  const forget = path => { if (cache.delete(path)) changed = true; };
+  for (const path of cache.keys()) if ((!scopes.length || scopes.some(s => prefixOf(s, path))) && !paths.has(path)) forget(path);
+  const pathOnly = (path, reason) => { parsed.push({ path, defs: [], words: [], reason }); coverage.pathOnly++; };
   for (const path of files) {
     const abs = join(root, path);
-    let text;
     try {
-      const stat = lstatSync(abs);
-      if (!stat.isFile() || stat.size > maxBytes || stat.size > remaining) continue;
-      remaining -= stat.size;
-      text = readFileSync(abs, 'utf8');
-    } catch { continue; }
-    const lang = languages.find(item => item.ext.test(path));
-    const defs = [];
-    text.split(/\r?\n/).forEach((line, index) => {
-      for (const pattern of lang.defs) {
-        const name = pattern.exec(line)?.[1];
-        if (name && name.length > 2) {
-          defs.push({ name, line: index + 1, text: line.trim().replace(/\s*\{\s*$/, '').slice(0, 110) });
-          break;
-        }
+      const stat = lstatSync(abs, { bigint: true });
+      if (!stat.isFile() || realpathSync(abs) !== abs) { forget(path); coverage.unavailable++; continue; }
+      const lang = languages.find(item => item.ext.test(path));
+      if (!lang) { coverage.unsupported++; pathOnly(path, 'no symbol parser'); continue; }
+      const size = Number(stat.size);
+      if (size > maxBytes || size > remaining) { coverage.byteLimit++; pathOnly(path, 'scan limit'); continue; }
+      remaining -= size;
+      const oid = !dirty.has(path) && tracked.get(path);
+      const stamp = [stat.dev, stat.ino, stat.ctimeNs, stat.mtimeNs, stat.size].join(':');
+      const old = cache.get(path);
+      let entry;
+      // Git identity alone can miss working edits; timestamps alone can be restored.
+      // Trust neither for dirty/untracked entries or ambiguous coarse filesystem times.
+      if (old && oid && old.oid === oid && old.stamp === stamp && stat.ino && stat.ctimeNs % 1000000n) {
+        entry = old; cacheHits++;
+      } else {
+        const bytes = readFileSync(abs);
+        sourceReads++; sourceBytes += bytes.length;
+        if (bytes.includes(0)) { forget(path); pathOnly(path, 'binary'); continue; }
+        const hash = createHash('sha256').update(bytes).digest('hex');
+        if (old && old.hash === hash) cacheHits++;
+        entry = { ...(old?.hash === hash ? old : indexText(bytes.toString('utf8'), lang.defs)), hash, oid: oid || null, stamp };
+        if (!old || old.hash !== hash || old.stamp !== stamp || old.oid !== entry.oid) { cache.set(path, entry); changed = true; }
       }
-    });
-    parsed.push({ path, defs, words: new Set(text.match(/[A-Za-z_$][\w$]{2,}/g) ?? []) });
+      if (!entry.defs.length) { coverage.noDeclarations++; coverage.pathOnly++; }
+      if (entry.truncated) coverage.partialSymbols++;
+      parsed.push({ path, ...entry, reason: entry.defs.length ? null : 'no matched declaration' });
+    } catch { forget(path); coverage.unavailable++; }
   }
-  const definedIn = new Map();
-  for (const file of parsed) for (const def of file.defs) {
-    if (!definedIn.has(def.name)) definedIn.set(def.name, new Set());
-    definedIn.get(def.name).add(file.path);
-  }
+  if (changed) writeIndex(root, 'project-map.json', 1, cache);
   const usage = new Map();
-  for (const file of parsed) for (const word of file.words) {
-    const owners = definedIn.get(word);
-    if (!owners) continue;
-    const count = owners.size - Number(owners.has(file.path));
-    if (count) usage.set(word, (usage.get(word) ?? 0) + count);
-  }
-  const focusNames = new Set(parsed.filter(file => focused(file.path)).flatMap(file => file.defs.map(def => def.name)));
-  const focusWords = [...focusNames];
-  const ranked = parsed.filter(file => file.defs.length).map(file => {
-    const defs = file.defs.map(def => ({ ...def, refs: usage.get(def.name) ?? 0 })).sort((a, b) => b.refs - a.refs || a.line - b.line);
-    let score = defs.reduce((sum, def) => sum + Math.log2(2 + def.refs), 0);
-    if (focused(file.path)) score *= 4;
-    else if (focusWords.some(name => file.words.has(name))) score *= 2;
-    return { path: file.path, defs, score };
-  }).sort((a, b) => priority(b.path) - priority(a.path) || b.score - a.score || a.path.localeCompare(b.path));
-
-  const limit = budget * 4;
-  const out = [];
-  let size = 0;
+  for (const file of parsed) for (const id of file.words) usage.set(id, (usage.get(id) ?? 0) + 1);
+  const ranked = parsed.map(file => {
+    const defs = file.defs.map(def => ({ ...def, refs: usage.get(wordId(def.name)) ?? 0 })).sort((a,b) => b.refs - a.refs || a.line - b.line);
+    return { ...file, defs, score: defs.reduce((sum, d) => sum + Math.log2(1 + d.refs), 0) };
+  }).sort((a,b) => priority(b.path) - priority(a.path) || b.score - a.score || a.path.localeCompare(b.path));
+  let shown = 0, size = 0, shownDefs = 0;
+  const out = [], limit = budget * 4;
+  const push = line => {
+    const bytes = Buffer.byteLength(line) + 1;
+    if (size + bytes > limit) return false;
+    size += bytes; out.push(line); return true;
+  };
   for (const file of ranked) {
-    const header = `${file.path}:`;
-    if (size + header.length + 1 > limit) break;
-    out.push(header);
-    size += header.length + 1;
+    if (!push(printable(file.path) + ':' + (file.reason ? ' [path only: ' + file.reason + ']' : ''))) continue;
+    shown++;
     for (const def of file.defs) {
-      const row = `  ${def.line}: ${def.text}`;
-      if (size + row.length + 1 > limit) break;
-      out.push(row);
-      size += row.length + 1;
+      if (!push('  ' + def.line + ': ' + (def.kind ? def.kind + ' ' : '') + def.name)) break;
+      shownDefs++;
     }
   }
-  return { candidates: candidates.length, skipped: candidates.length - parsed.length, files: parsed.length, shown: out.filter(line => !line.startsWith(' ')).length, text: out.join('\n') };
+  const omittedRecords = ranked.length - shown + ranked.reduce((n, file) => n + file.defs.length, 0) - shownDefs;
+  return { candidates: candidates.length, files: parsed.length, skipped: candidates.length - parsed.length + coverage.pathOnly,
+    shown, coverage, omittedRecords, cacheHits, sourceReads, sourceBytes, text: out.join('\n') };
 }
 
 function main() {
@@ -264,7 +316,7 @@ function main() {
     const result = symbols(root, scopes.map(rel), { budget, focus: (values.focus ?? []).map(rel) });
     if (values.json) return console.log(JSON.stringify(result, null, 2));
     console.log(result.text || 'NOTE Определения не найдены.');
-    console.log(`# ${result.shown}/${result.files} файлов, пропущено ${result.skipped}, бюджет ~${budget} токенов`);
+    console.log(`# ${result.shown}/${result.candidates} paths; path-only ${result.coverage.pathOnly}, outside focus ${result.coverage.outsideFocus}, skipped for symbols ${result.skipped}, output records omitted ${result.omittedRecords}; lexical hints, budget ~${budget} tokens`);
     return;
   }
   throw new Error('Usage: project-map.mjs check [--map FILE] | archive <change> | symbols [paths...] [--budget N] [--focus PATH]');

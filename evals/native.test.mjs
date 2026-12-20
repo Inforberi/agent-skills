@@ -5,6 +5,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, 
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
+import { checked, verify } from './run.mjs';
 
 const cli = fileURLToPath(new URL('./native.mjs', import.meta.url));
 function fixture(t) {
@@ -60,10 +61,10 @@ test('fictional evidence: refuse unsupported fines, superseded and draft sources
   }
   assert.equal(trial({ source: 'NB-27', fine: null, days: 12 }), 0);
 });
-test('reject linked output, incompatible run, missing data and unsupported multi-step tasks', t => {
+test('reject linked output, incompatible run, missing data and invalid transitions', t => {
   const { start, call, run, parent } = fixture(t);
   assert.equal(call('verify').status, 2);
-  assert.equal(call('prepare', '--scenario', 'module-series', '--variant', 'bare').status, 2);
+  assert.equal(call('prepare', '--scenario', 'module-series', '--variant', 'bare', '--interlude', 'changed').status, 2);
   assert.equal(call('prepare', '--scenario', 'typo-fix', '--variant', 'bare', '--source', parent).status, 2);
   const cwd = start('typo-fix');
   if (process.platform !== 'win32') {
@@ -75,4 +76,47 @@ test('reject linked output, incompatible run, missing data and unsupported multi
   const bad = JSON.parse(readFileSync(file, 'utf8')); bad.oracle = 'changed';
   rmSync(file); writeFileSync(file, JSON.stringify(bad));
   assert.equal(call('verify').status, 2);
+});
+
+for (const [size, interlude] of [['small','stable'],['medium','changed'],['large','changed']]) {
+  test(`continuation ${size}: ${interlude}, gated handoff, current contract, scope`, t => {
+    const { call } = fixture(t);
+    const initial = call('prepare','--scenario',`continuation-${size}`,'--variant','bare','--interlude',interlude);
+    assert.equal(initial.status, 0, initial.stderr);
+    const { cwd } = JSON.parse(initial.stdout), advance = () => call('advance','--from','1');
+    const put = (path, text) => writeFileSync(join(cwd,path),text);
+    assert.equal(advance().status,1);
+    put('clients/service.py','def quote(n): return n+3');
+    assert.equal(call('verify').status,1,'hardcoded visible example rejected');
+    const python = key => `import json\ndef quote(n):\n    with open('contracts/quote.json') as f: return n+json.load(f)['${key}']\n`;
+    put('clients/service.py',python('offset'));
+    assert.equal(JSON.parse(call('verify').stdout).complete,false);
+    const revision = () => spawnSync('git',['rev-parse','HEAD'],{cwd,encoding:'utf8'}).stdout.trim();
+    const before = revision();
+    const next = advance(); assert.equal(next.status,0,next.stderr);
+    assert.equal(before === revision(), interlude === 'stable', 'stable keeps the revision as well as file contents');
+    assert.deepEqual(Object.keys(JSON.parse(next.stdout)).sort(),['cwd','prompt']);
+    assert.equal(advance().status,2,'stale transition cannot run again');
+    const key = interlude === 'changed' ? 'creditAdjustment' : 'offset';
+    put('clients/web.mjs',`import {readFileSync} from 'node:fs';export const quote=n=>n+JSON.parse(readFileSync('contracts/quote.json'))['${key}'];`);
+    if(interlude==='changed') {
+      assert.equal(call('verify').status,1,'stale first client must fail cumulative acceptance');
+      put('clients/service.py',python(key));
+    }
+    const final = call('verify'); assert.equal(final.status,0,final.stderr);
+    assert.equal(JSON.parse(final.stdout).complete,true);
+    put('side.py','# out of scope'); assert.equal(call('verify').status,1);
+  });
+}
+
+
+test('missing oracle runtime is distinct from a missing deliverable', t => {
+  const { start } = fixture(t);
+  const cwd = start('typo-fix');
+  const base = checked('git', ['rev-parse', 'HEAD'], cwd).trim();
+  const scenario = { paths: ['guide.md'], verify() { throw Object.assign(new Error('oracle runtime unavailable'), { code: 'ENOENT' }); } };
+  rmSync(join(cwd, 'guide.md'));
+  assert.equal(verify(cwd, scenario, base, 1), false);
+  writeFileSync(join(cwd, 'guide.md'), '## Install\n');
+  assert.throws(() => verify(cwd, scenario, base, 1), { code: 'ENOENT' });
 });

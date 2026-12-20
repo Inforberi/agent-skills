@@ -23,9 +23,9 @@ test('analyze-session parses Claude Code JSONL and tracks duplicates, unbounded 
     JSON.stringify({
       type: 'assistant',
       message: {
-        usage: { input_tokens: 100, cache_read_input_tokens: 900, output_tokens: 50 },
+        usage: { input_tokens: 100, cache_read_input_tokens: 900, cache_creation_input_tokens:0, output_tokens: 50 },
         content: [
-          { type: 'tool_use', id: 'r1', name: 'Read', input: { file_path: 'skills/go-backend/SKILL.md' } },
+          { type: 'tool_use', id: 'r1', resultLines:1, name: 'Read', input: { file_path: 'skills/go-backend/SKILL.md' } },
           { type: 'tool_use', id: 'r2', name: 'Read', input: { file_path: 'src/app.go' } },
         ],
       },
@@ -41,9 +41,9 @@ test('analyze-session parses Claude Code JSONL and tracks duplicates, unbounded 
     JSON.stringify({
       type: 'assistant',
       message: {
-        usage: { input_tokens: 200, cache_read_input_tokens: 1000, output_tokens: 60 },
+        usage: { input_tokens: 200, cache_read_input_tokens: 1000, cache_creation_input_tokens:0, output_tokens: 60 },
         content: [
-          { type: 'tool_use', id: 'r3', name: 'Read', input: { file_path: 'src/app.go', offset: 1, limit: 50 } },
+          { type: 'tool_use', id: 'r3', resultLines:50, name: 'Read', input: { file_path: 'src/app.go', offset: 1, limit: 50 } },
           { type: 'tool_use', id: 'b1', name: 'Bash', input: { command: 'go test ./...' } },
           { type: 'tool_use', id: 'b2', name: 'Bash', input: { command: 'go test ./...' } },
         ],
@@ -53,7 +53,7 @@ test('analyze-session parses Claude Code JSONL and tracks duplicates, unbounded 
       type: 'assistant',
       agentId: 'executor-1',
       message: {
-        usage: { input_tokens: 40, cache_read_input_tokens: 200, output_tokens: 20 },
+        usage: { input_tokens: 40, cache_read_input_tokens: 200, cache_creation_input_tokens:0, output_tokens: 20 },
         content: [
           { type: 'tool_use', id: 'e1', name: 'Edit', input: { file_path: 'src/app.go' } },
           { type: 'tool_use', id: 'r4', name: 'Read', input: { file_path: 'src/app.go', offset: 1, limit: 50 } },
@@ -95,9 +95,9 @@ test('analyze-session parses Codex and Gemini JSONL formats and rejects unknown 
 
   const geminiLog = join(dir, 'gemini.jsonl');
   writeFileSync(geminiLog, [
-    JSON.stringify({ tool: 'read_file', args: { file_path: 'skills/scout/SKILL.md' }, usageMetadata: { promptTokenCount: 250, cachedContentTokenCount: 100, candidatesTokenCount: 30 } }),
-    JSON.stringify({ tool: 'read_file', args: { file_path: 'README.md', start_line: 1, end_line: 20 } }),
-    JSON.stringify({ tool: 'read_file', args: { file_path: 'README.md', start_line: 1, end_line: 20 } }),
+    JSON.stringify({ tool: 'read_file', resultLines:1, args: { file_path: 'skills/scout/SKILL.md' }, usageMetadata: { promptTokenCount: 250, cachedContentTokenCount: 100, candidatesTokenCount: 30 } }),
+    JSON.stringify({ tool: 'read_file', resultLines:20, args: { file_path: 'README.md', start_line: 1, end_line: 20 } }),
+    JSON.stringify({ tool: 'read_file', resultLines:20, args: { file_path: 'README.md', start_line: 1, end_line: 20 } }),
   ].join('\n'));
   const gemini = analyzeTranscript(geminiLog);
   assert.equal(gemini.format, 'gemini');
@@ -133,7 +133,7 @@ test('evals/run.mjs --dry-run validates all scenarios end-to-end', () => {
 test('telemetry merges adjacent reads per participant and skips failed reads', t => {
   const log = join(tempDir(t), 'reads.jsonl');
   const read = (participant, offset, limit, is_error = false) => JSON.stringify({
-    tool: 'read_file', participant, args: { path: 'api', offset, limit }, is_error,
+    tool: 'read_file', participant, args: { path: 'api', offset, limit }, resultLines:limit, is_error,
   });
   writeFileSync(log, [read('a',1,5),read('a',6,5),read('a',3,6),read('b',1,10,true),read('b',1,10)].join('\n'));
   assert.equal(analyzeTranscript(log).waste.duplicateReads, 1);
@@ -160,4 +160,38 @@ test('reports consecutive failures without exposing identifiers or command data'
   assert.equal(cli.status,0,cli.stderr);
   assert.doesNotMatch(cli.stdout,/secret/);
   assert.equal(JSON.parse(cli.stdout).observations.failureLoops,1);
+});
+
+test('no telemetry is unknown; true zero survives; partial totals stay separate', t => {
+  const file=join(tempDir(t),'units.jsonl');
+  const run = events => { writeFileSync(file,JSON.stringify(events)); return analyzeTranscript(file); };
+  const shell = {type:'item.completed',item:{type:'command_execution',command:'cat x',exit_code:0}};
+  const no = run([shell]);
+  assert.deepEqual(no.tokens,{input:null,cached:null,uncached:null,output:null,toolCalls:1});
+  assert.equal(no.readCoverage.missingExtent,1);
+  assert.equal(no.readCoverage.observedResultBytes,null);
+  const turn = usage => ({type:'turn.completed',usage});
+  const partial=run([turn({input_tokens:10,cached_input_tokens:0,output_tokens:2}),turn({input_tokens:0,output_tokens:0})]);
+  assert.deepEqual(partial.tokens,{input:10,cached:null,uncached:null,output:2,toolCalls:0});
+  assert.deepEqual(partial.knownSubtotal,{input:10,cached:0,uncached:10,output:2});
+  const interrupted=run([turn({input_tokens:10,cached_input_tokens:0,output_tokens:2}),{type:'turn.started'}]);
+  assert.equal(interrupted.tokens.input,null);assert.equal(interrupted.knownSubtotal.input,10);
+  const missingChild=run([turn({input_tokens:10,cached_input_tokens:0,output_tokens:2}),{...shell,subagent_id:'another'}]);
+  assert.equal(missingChild.tokens.output,null);assert.equal(missingChild.knownSubtotal.output,2);
+  const claude=run([{type:'assistant',message:{id:'m',usage:{input_tokens:1,output_tokens:2}}},{type:'assistant',message:{id:'m',usage:{input_tokens:1,output_tokens:3}}}]);
+  assert.equal(claude.tokens.input,null);assert.equal(claude.tokens.output,3);
+});
+test('shell reads measure only returned text and separate partial overlap, compaction, invalidation',t=>{
+  const file=join(tempDir(t),'reads.jsonl');
+  const cmd=(command,output,extra={})=>({type:'item.completed', item:{type:'command_execution',command,aggregated_output:output,exit_code:0,...extra}});
+  writeFileSync(file,JSON.stringify([
+    cmd('head -n 3 x','а\nb\nc\n'),cmd("sed -n '3,4p' x",'c\nd\n'),
+    {type:'context_compacted'},cmd('head -n 2 x','а\nb\n'),
+    cmd('cat x','not measured',{truncated:true}),cmd('cat x',undefined),cmd('cat y','failure',{exit_code:1}),
+    cmd('rg api src','opaque'),cmd('head -n 2 x','а\nb\n')
+  ]));
+  const r=analyzeTranscript(file), c=r.readCoverage;
+  assert.equal(c.confirmed,4);assert.equal(c.partialOverlaps,1);assert.equal(c.sameEpochOverlapLines,1);assert.equal(c.priorEpochOverlapLines,2);
+  assert.equal(c.contextBoundaries,1);assert.equal(c.truncated,1);assert.equal(c.failed,1);assert.equal(c.missingExtent,1);assert.equal(c.unknownShell,1);
+  assert.equal(c.invalidations,1);assert.equal(c.observedResultBytes,Buffer.byteLength('а\nb\nc\nc\nd\nа\nb\nа\nb\n'));
 });

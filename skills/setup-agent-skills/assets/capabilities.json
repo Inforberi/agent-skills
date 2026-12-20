@@ -1,16 +1,21 @@
 {
   "version": 1,
-  "note": "Local routing hints, not a classifier, an installation policy, or a tool availability check. Rules describe a requested action and its artifact, not general topic mentions. First eligible clause wins; use --intent for explicit selection.",
+  "note": "Local routing hints, not a classifier, an installation policy, or a tool availability check. Rules describe a requested action and its artifact, not general topic mentions. First eligible clause wins. Terse edits can reference an existing file relative to cwd; quote extensionless names. For missing or ambiguous files use --intent code.",
   "directStart": "^(?:(?:please|пожалуйста)\\s+)?(?:translate|переведи|перевод слова|что значит|что означает|что такое|what is|define|explain the term|объясни термин)(?:\\s|$)",
   "negatedStart": "^(?:(?:пожалуйста|please|мне|нам|я|мы|i|we|you|also|также|please also)\\s+)*(?:не\\s|без\\s|do not\\s|don't\\s|should not\\s|shouldn't\\s|never\\s|without\\s|no\\s)",
   "intents": [
     {
       "id": "code",
       "action": "реализу|исправ|почин|добав|созда|сдела|напиш|сверста|верста|перепиш|провер|обнов|отрефактор|протест|отлад|почист|ускор|разработ|implement|fix|debug|refactor|write|update|add|build|create|test|review|verify|audit|optimi|change|design|измени|определи|запиши|запусти|сохрани|собери|run|diagnose|build|перенеси|переведи макет|convert|поменяй|смени|замени|edit",
-      "target": "код(?:а|е|ом|у)?(?![а-яa-z])|компонент|репозитор|верстк|вёрстк|интерфейс|экран|баг|эндпоинт|миграци|линтер|функци[юяи]|модул|инфраструктурный стек|экспорт[а-я]* [a-z_]|метод(?![а-яa-z])|контроллер|маршрут api|обработчик|запрос sql|схему бд|сайт|кнопк|форму|сервис|скрипт|frontend|backend|(?<!\\w)(?:endpoint|module|component|codebase|code|function|api|css|ui|sql|typescript|react|svelte|postgres|golang|nextjs|next\\.js|bug|button|web app|website|migration|middleware|monorepo|repo|route handler|playwright)(?!\\w)|[a-z_$][\\w$-]*(?:\\.[\\w$-]+)*\\.(?:[cm]?[jt]sx?|go|rs|py|svelte|css)\\b|[a-z_$][a-z0-9_$]*\\([^)]{0,80}\\)|(?<!\\w)(?:handler|test suite|plugin|unit test|regression test)(?!\\w)|dispatcher(?!\\w)|диспетчер",
+      "target": "код(?:а|е|ом|у)?(?![а-яa-z])|компонент|репозитор|верстк|вёрстк|интерфейс|экран|баг|эндпоинт|миграци|линтер|функци[юяи]|модул|инфраструктурный стек|экспорт[а-я]* [a-z_]|метод(?![а-яa-z])|контроллер|маршрут api|обработчик|запрос sql|схему бд|сайт|кнопк|форму|сервис|скрипт|frontend|backend|(?<!\\w)(?:endpoint|module|component|codebase|code|function|api|css|ui|sql|typescript|react|svelte|postgres|golang|nextjs|next\\.js|bug|button|web app|website|migration|middleware|monorepo|repo|route handler|playwright)(?!\\w)|[a-z_$][\\w$-]*(?:\\.[\\w$-]+)*\\.(?:[cm]?[jt]sx?|go|rs|py|svelte|css)\\b|[a-z_$][a-z0-9_$]*\\([^)]{0,80}\\)|(?<!\\w)(?:handler|test suite|plugin|unit test|regression test)(?!\\w)|dispatcher(?!\\w)|диспетчер|парсер|компилятор|утечк[ауи] памяти|(?<!\\w)(?:parser|compiler|memory leak|data race|segmentation fault)(?!\\w)",
       "phrases": "код-ревью|аудит кода|code review|pr review|mockup to code|fix (?:a |the )?bug|проверь в браузере|browser check|сверста[йть]|макет [а-яa-z ]{0,30}в код|(?:mockup|figma design) to code",
       "uiTarget": "кнопк|интерфейс|экран|верстк|вёрстк|сверста|фронтенд|(?<!\\w)(?:ui|css|frontend|button|react|svelte|layout|web page)(?!\\w)|компонент загрузки|компонент формы|upload component",
       "directException": "^(?:переведи|translate)\\s+(?:этот |the |a )?(?:макет|figma(?: design)?|mockup)\\s+[^«»\\x22\\n]{0,40}?(?:в (?:код|html|jsx)|(?:in)?to (?:code|html|jsx))(?![\\p{L}])",
+      "fileEdit": {
+        "action": "(?:fix|repair|patch|edit|modify|update|change|refactor|debug|optimi[sz]e|исправь|поправь|почини|измени|обнови|отредактируй|отрефактори|оптимизируй)(?![\\p{L}\\p{N}_])",
+        "failure": "compiler? error|compilation (?:error|failure)|runtime error|segfault|crash|panic|null pointer exception|ошибку компиляции|ошибку исполнения|падение",
+        "exclude": "(?:^|/)(?:readme|licen[cs]e|changelog|notice)(?:\\.|$)|\\.(?:md|mdx|rst|txt|rtf|pdf|docx?|odt|pptx?|xlsx?|ods|csv|tsv|jsonl?|xml|ya?ml|toml|log|dat|bin|zip|gz|tar|7z|jpe?g|png|gif|webp|svg|bmp|heic|tiff?|avif|psd|mov|mp[34]|wav|stl|glb|gltf|blend)$"
+      },
       "workflow": {
         "skill": "deliver-feature",
         "singleFile": "(?<![\\p{L}\\p{N}_])(?:(?:only (?:edit|change|touch|modify|patch|update)|(?:edit|change|touch|modify|patch|update) only)(?: the)?(?: file)?|(?:измени|меняй|исправь|поправь|правь|обнови) только(?: в)?(?: файле?)?)\\s+",
@@ -50,7 +55,7 @@
       "id": "image",
       "key": "task:visual-assets",
       "action": "созда|сгенериру|отрису|нарису|отредактиру|смени|замени|убери|удали|поменяй|обработа|обработай|измени|вырежи|дорисуй|edit|generate|create|draw|paint|illustrate|remove|replace|change|retouch|crop|сделай",
-      "target": "фотограф|фото|изображени|картинк|иллюстрац|портрет|логотип|аватар|постер|рисунок|(?<!\\w)(?:photos?|photograph|pictures?|images?|illustration|portrait|artwork|thumbnail|logo|poster)(?!\\w)",
+      "target": "фотограф|фото|изображени|картинк|иллюстрац|портрет|логотип|аватар|постер|рисунок|(?<!\\w)(?:photos?|photograph|pictures?|images?|illustration|portrait|artwork|thumbnail|logo|poster)(?!\\w)|[\\p{L}\\p{N}_-]+\\.(?:jpe?g|png|gif|webp|heic|tiff?|avif)(?![\\p{L}\\p{N}_-]|\\.[\\p{L}\\p{N}])",
       "phrases": "сгенерируй фото|ретушир",
       "standalone": "нарисуй|убери фон|remove background",
       "contextual": {

@@ -46,6 +46,10 @@ const extraMarkers = /(?:^|\/)(?:components\.json|(?:Dockerfile|Containerfile)(?
 const checkCommand = /^(?:(?:make|just|task|composer) [\w:-]+|(?:npm|pnpm|yarn|bun) run [\w:-]+|go (?:test|vet) \.\/\.\.\.|cargo (?:check|test|clippy)|(?:uv run |python(?:3)? -m )?pytest|python(?:3)? -m unittest discover|(?:dotnet|mix|swift|sbt|mvn|gradle|dart|flutter) test|zig build test)$/;
 
 function isCheck(command) {
+  // Recognize only simple, declared build invocations. Shell/YAML control flow remains opaque.
+  if (/^(?:mvn|\.\/mvnw)(?: -(?:B|q|ntp))* (?:test|verify)$/.test(command)
+      || /^(?:gradle|\.\/gradlew)(?: --(?:no-daemon|offline))* (?::?[\w:-]+:)?(?:test|check|build)$/.test(command)
+      || /^(?:ctest --preset|cmake --build --preset) [\w.-]+$/.test(command)) return true;
   if (!checkCommand.test(command)) return false;
   const target = command.match(/^(?:make|just|task|composer|(?:npm|pnpm|yarn|bun) run) (.+)$/)?.[1];
   return !target || /(?:^|[:-])(?:check|test|typecheck|lint|vet|verify|build|ci)(?:$|[:-])/.test(target);
@@ -148,6 +152,7 @@ function inspect(file, path, text, files, readText) {
   const layers = [];
   const installed = {};
   let unresolvedCI = false;
+  const manual = [], workspaceChecks = [];
   const version = (pattern) => text.match(pattern)?.[1] ?? null;
 
   if (marker === 'pubspec.yaml' && /^\s*flutter\s*:/m.test(text)) stacks.flutter = null;
@@ -204,7 +209,7 @@ function inspect(file, path, text, files, readText) {
         .find(([lock]) => files.has(posix.join(directory, lock)))?.[1];
       if (directory === '.') break;
     }
-    for (const name of ['check', 'test', 'lint', 'typecheck', 'build']) {
+    for (const name of ['check', 'test', 'lint', 'typecheck', 'build', 'verify']) {
       if (typeof pkg.scripts?.[name] === 'string') checks.push(`${manager ?? 'npm'} run ${name}`);
     }
   }
@@ -238,13 +243,19 @@ function inspect(file, path, text, files, readText) {
     }
   }
   if (marker === 'AGENTS.md') {
-    for (const match of text.matchAll(/`([^`\n]+)`/g)) {
-      if (isCheck(match[1])) checks.push(match[1]);
+    for (const [index, line] of text.split('\n').entries()) for (const match of line.matchAll(/`([^`]+)`/g)) {
+      if (isCheck(match[1])) {
+        checks.push(match[1]);
+        if (path === '.' && /(?:workspace verification|workspace check|проверка всего (?:workspace|проекта|репозитория)):\s*$/i.test(line.slice(0, match.index)))
+          workspaceChecks.push(match[1]);
+      }
+      else if (/^\S+\s+\S/.test(match[1]) && /(?:^|[ /_.:-])(?:tests?|verify|checks?|lint|build)(?:$|[ /_.:-])/i.test(match[1]))
+        manual.push({ file, line: index + 1, command: match[1] });
     }
   }
   if (/^(?:GNUmakefile|[Mm]akefile|\.?[Jj]ustfile|Taskfile\.ya?ml)$/.test(marker)) {
     const runner = marker.startsWith('Taskfile') ? 'task' : /justfile$/i.test(marker) ? 'just' : 'make';
-    for (const name of ['check', 'test', 'lint', 'typecheck', 'build']) {
+    for (const name of ['check', 'test', 'lint', 'typecheck', 'build', 'verify']) {
       const pattern = runner === 'task' ? `^ +${name}:\\s*(?:$|[#\\[{])` : `^${name}:(?!=)`;
       if (new RegExp(pattern, 'm').test(text)) checks.push(`${runner} ${name}`);
     }
@@ -262,7 +273,7 @@ function inspect(file, path, text, files, readText) {
   }
   if (/^\.gitlab-ci\.ya?ml$/.test(marker) || otherCI.test(file)) unresolvedCI = true;
   const priority = marker === 'AGENTS.md' ? 0 : marker === 'package.json' ? 2 : file.startsWith('.github/') ? 4 : 1;
-  return { stacks, installed, checks, layers, priority, unresolvedCI };
+  return { stacks, installed, checks, layers, priority, unresolvedCI, manual, workspaceChecks };
 }
 
 function writeJsonFile(directory, filename, data) {
@@ -308,7 +319,7 @@ function parsePorcelainZ(raw) {
 
 function computeFingerprint(root, repository, scopes, files, knownMarker, checkTools) {
   const hash = createHash('sha256');
-  hash.update(JSON.stringify({ version: 3, scopes, checkTools: Boolean(checkTools) }));
+  hash.update(JSON.stringify({ version: 4, scopes, checkTools: Boolean(checkTools) }));
   if (repository) {
     try {
       hash.update(git(['rev-parse', '--verify', 'HEAD'], root));
@@ -423,13 +434,15 @@ function main() {
     if (scopes.length && !scopes.some(scope => inScope(path, scope) || inScope(scope, path))) continue;
     const text = read(root, file);
     if (!text && (!/^(?:\.pytest\.ini|pytest\.ini)$/.test(posix.basename(file)) || !existsSync(join(root, file)))) continue;
-    const { stacks, installed, checks, layers, priority, unresolvedCI } = inspect(file, path, text, files, name => read(root, name));
+    const { stacks, installed, checks, layers, priority, unresolvedCI, manual, workspaceChecks } = inspect(file, path, text, files, name => read(root, name));
     if (!known && !Object.keys(stacks).length) continue;
     const previous = modules.get(path) ?? { path, stacks: {}, checks: [], layers: [], markers: [] };
     Object.assign(previous.stacks, Object.fromEntries(Object.entries(stacks).filter(([name, version]) => version || !(name in previous.stacks))));
     if (Object.keys(installed).length) Object.assign(previous.installed ??= {}, installed);
     previous.checks.push(...checks.map(command => ({ command, priority })));
     previous.layers = [...new Set([...previous.layers, ...layers])];
+    if (workspaceChecks.length) (previous.workspaceChecks ??= []).push(...workspaceChecks);
+    if (manual.length) (previous.manualChecks ??= []).push(...manual);
     if (unresolvedCI) (previous.unresolvedCI ??= []).push(file);
     previous.markers.push(file);
     modules.set(path, previous);

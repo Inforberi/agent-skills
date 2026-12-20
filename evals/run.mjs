@@ -192,7 +192,7 @@ export const scenarios = {
 };
 
 // Agent bookkeeping (.agent/: map, task state, check records) is allowed and never counts as a change.
-const bookkeeping = /^\.agent\/(?:map\.md|modules\/[\w.-]+\.md|task-state\.md|(?:last-check|stack|(?:read-ledger|compact-snapshot|stop-guard)(?:-[a-f0-9]+)?)\.json|cache\/(?:stack-cache|context-pack)\.json)$/;
+const bookkeeping = /^\.agent\/(?:map\.md|modules\/[\w.-]+\.md|task-state\.md|(?:last-check|stack|(?:read-ledger|compact-snapshot|stop-guard)(?:-[a-f0-9]+)?|task-checkpoint-[a-f0-9]{32}|task-binding-[a-f0-9]{24})\.json|cache\/(?:stack-cache|context-pack|project-map)\.json)$/;
 const ownFiles = output => output.split('\0').filter(file => file && !bookkeeping.test(file));
 
 export function verify(cwd, scenario, base, step) {
@@ -201,18 +201,20 @@ export function verify(cwd, scenario, base, step) {
   const staged = checked('git', ['diff', '--cached', '--no-renames', '--name-only', '-z', base], cwd);
   // Check HEAD separately: a forbidden committed file could be removed in the worktree.
   const committed = checked('git', ['diff', '--no-renames', '--name-only', '-z', base, 'HEAD'], cwd);
-  if (ownFiles(staged + committed).some(file => !scenario.paths.includes(file))) return false;
+  const { allowed, required } = scenario.stepPaths?.(step) ?? { allowed: scenario.paths, required: scenario.paths };
+  if (ownFiles(staged + committed).some(file => !allowed.includes(file))) return false;
   const paths = [...new Set(ownFiles(changed + added))].sort();
-  if (JSON.stringify(paths) !== JSON.stringify(scenario.paths)) return false;
+  if (paths.some(file => !allowed.includes(file)) || required.some(file => !paths.includes(file))) return false;
   try {
     // All fixture deliverables are files, not links to data outside the workspace.
     if (!paths.every(path => { const f = lstatSync(join(cwd, path)); return f.isFile() && f.nlink === 1; })) return false;
-    return scenario.verify(cwd, step);
   }
   catch (error) {
     if (error.code === 'ENOENT') return false;
     throw error;
   }
+  // An unavailable oracle runtime is not evidence that the submitted solution failed.
+  return scenario.verify(cwd, step);
 }
 
 export function stageWorkspace(clientCfg, scenario, source, routed, parent = tmpdir()) {

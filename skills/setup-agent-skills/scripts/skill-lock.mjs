@@ -253,6 +253,47 @@ function codeContext(query, flow, changedKeys, word) {
   return extended ? 'extended' : local ? 'local' : 'standard';
 }
 
+// Evidence for terse edits in any language. Inspect only the named path's metadata
+// relative to cwd, never its contents or a recursive file index. Do not follow links.
+function regularTaskFile(parts) {
+  let directory = '.';
+  try {
+    for (const [i, part] of parts.entries()) {
+      directory = join(directory, part);
+      const st = lstatSync(directory, { throwIfNoEntry: false });
+      if (i === parts.length - 1) return st?.isFile() === true;
+      if (!st?.isDirectory()) return false;
+    }
+  } catch (error) {
+    if (!['EACCES', 'EPERM', 'ENOENT', 'ENOTDIR', 'ENAMETOOLONG'].includes(error.code)) throw error;
+  }
+  return false;
+}
+
+function fileEdit(clause, code, word, exists, candidates) {
+  const hints = code.fileEdit;
+  const action = word(hints.action).exec(clause);
+  if (!action || !/^(?:(?:please|only|first|пожалуйста|только|сначала)\s+)*$/iu.test(clause.slice(0, action.index))) return null;
+  let object = clause.slice(action.index + action[0].length).trimStart()
+    .replace(/^(?:(?:only|the|a|an|только)\s+){1,3}/iu, '');
+  const failure = new RegExp('^(?:' + hints.failure + ')\\s+(?:in|в)\\s+', 'iu').exec(object);
+  if (failure) object = object.slice(failure[0].length);
+  object = object.replace(/^(?:(?:typo|error|опечатку|ошибку)\s+(?:in|в)\s+)?(?:(?:в|in|the|file|named|файл|файле)\s+){0,4}/iu, '');
+  // Retain original case. A bare candidate must look like a path, not a word in prose.
+  const ref = /^(?:`([^`]+)`|"([^"]+)"|«([^»]+)»|([^\s,;!?)]+))/u.exec(object);
+  if (!ref) return null;
+  const path = (ref[1] ?? ref[2] ?? ref[3] ?? ref[4].replace(/\.$/u, '')).replace(/^\.\//u, '');
+  if (ref[4] && !/[./]/u.test(path)) return null;
+  const at = clause.length - object.length;
+  const parts = path.split('/');
+  // Earlier requested artifacts win; an existing native code match within the same
+  // path keeps its stack-specific route.
+  if (candidates.some(c => c.at <= at || (c.rule === code && c.at < at + ref[0].length))) return null;
+  if (path.length > 512 || parts.length > 16 || parts.some(p => !/^[\p{L}\p{N}_@-][\p{L}\p{N}_.@ -]*$/u.test(p))
+      || new RegExp(hints.exclude, 'iu').test(path)) return null;
+  return failure || exists(parts) ? { rule: code, at, fileScoped: true } : null;
+}
+
 // Universal routing is opt-in. Unlike legacy --query, ambient stack hints cannot turn an
 // unrelated request into project work. Hints are editable, bilingual and never run tools.
 function classifyTask(text, requested, changedKeys) {
@@ -262,15 +303,19 @@ function classifyTask(text, requested, changedKeys) {
   if (requested !== undefined && !modes.has(requested)) throw new Error('Unknown --intent: ' + requested);
   // A unicode word boundary avoids "edit" inside "credit" and supports Cyrillic stems.
   const word = pattern => new RegExp(String.raw`(?<![\p{L}\p{N}_])(?:${pattern})`, 'iu');
-  const normal = text.normalize('NFKC').toLowerCase().replace(/[’‘]/gu, "'").replace(/[^\S\n]+/gu, ' ').trim();
+  const normal = text.normalize('NFKC').replace(/[’‘]/gu, "'").replace(/[^\S\n]+/gu, ' ').trim();
   if (!normal) throw new Error('--task requires non-empty text');
-  const clauses = normal.split(/\s*(?:[,;!?\n]|\.\s+|\s(?:but|а|но)\s|\s(?:and|и)\s(?=не\s|do not\s|don't\s|never\s|without\s))\s*/u)
+  const clauses = normal.split(/\s*(?:[,;!?\n]|\.\s+|\s(?:but|а|но)\s|\s(?:and|и)\s(?=не\s|do not\s|don't\s|never\s|without\s))\s*/iu)
     .filter(clause => clause && !new RegExp(hints.negatedStart, 'iu').test(clause));
   const first = clauses[0] ?? '';
   const image = modes.get('image');
   // Advice can benefit from a specialist, but a text-only request must never
   // recommend invoking a generator. Include constraints e.g. "don't edit the face".
   const advisoryOnly = new RegExp(image.promptOnly, 'iu').test(first) && word(image.target).test(normal);
+  const code = modes.get('code');
+  let fileScoped = false;
+  let probes = 0;
+  const exists = parts => ++probes <= 4 && regularTaskFile(parts);
   let chosen = requested && modes.get(requested);
   if (!chosen && advisoryOnly) chosen = image;
   if (!chosen && new RegExp(modes.get('code').directException, 'iu').test(first)) chosen = modes.get('code');
@@ -289,8 +334,12 @@ function classifyTask(text, requested, changedKeys) {
         }
         return [{ rule, at: Math.min(phrase?.index ?? Infinity, target?.index ?? Infinity) }];
       });
+      const file = fileEdit(clause, code, word, exists, candidates);
+      if (file) candidates.push(file);
       if (candidates.length) {
-        chosen = candidates.sort((a, b) => a.at - b.at)[0].rule;
+        const best = candidates.sort((a, b) => a.at - b.at)[0];
+        chosen = best.rule;
+        fileScoped = Boolean(best.fileScoped);
         break;
       }
     }
@@ -298,11 +347,11 @@ function classifyTask(text, requested, changedKeys) {
   chosen ||= modes.get('direct');
   const keys = chosen.key ? [chosen.key] : [];
   if (chosen.id === 'code' && clauses.some(c => word(chosen.uiTarget).test(c))) keys.push('concern:ui');
-  const positiveQuery = clauses.join('; ');
+  const positiveQuery = clauses.join('; ').toLowerCase();
   const flow = chosen.workflow;
   const contextLevel = flow && codeContext(positiveQuery, flow, changedKeys, word);
   const workflow = contextLevel === 'extended' ? flow.skill : null;
-  return { intent: chosen.id, useProjectContext: chosen.id === 'code', keys, positiveQuery, workflow, contextLevel,
+  return { intent: chosen.id, useProjectContext: chosen.id === 'code', keys, positiveQuery, workflow, contextLevel, fileScoped,
     advisoryOnly: advisoryOnly && chosen.id === 'image' };
 }
 
@@ -315,6 +364,9 @@ function routeSkills(approved, args, values) {
   if (values.intent !== undefined && values.task === undefined) throw new Error('--intent requires --task');
   const task = values.task === undefined ? null : classifyTask(values.task, values.intent, changedArgKeys);
   if (task && !task.useProjectContext) { args = []; changedArgKeys = []; }
+  // A named-file fallback is not evidence that a sibling package's stack applies.
+  // Actual change keys and explicit task triggers still participate in scoring.
+  if (task?.fileScoped) args = [];
   const routingConfig = JSON.parse(readFileSync(triggersFile, 'utf8'));
   const queryText = task ? ((task.useProjectContext || task.intent === 'design') ? task.positiveQuery : '') : (values.query ?? '').toLowerCase();
   const inferredKeys = [...(task?.keys ?? [])];
