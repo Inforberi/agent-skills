@@ -39,6 +39,16 @@ for path in bootstrap_required:
             if not resolved.is_relative_to(bootstrap.resolve()) or not resolved.exists():
                 errors.append(f"{path.relative_to(root)}: unavailable in standalone bootstrap: {link}")
 
+for name in ("onec-development", "professional-writing"):
+    standalone = skills / name
+    for path in standalone.rglob("*.md"):
+        for link in re.findall(r"\]\(([^\s)]+)\)", path.read_text(encoding="utf-8")):
+            target = link.split("#", 1)[0]
+            if target and not re.match(r"^[a-zA-Z][a-zA-Z0-9+.-]*:", target):
+                resolved = (path.parent / target).resolve()
+                if not resolved.is_relative_to(standalone.resolve()) or not resolved.is_file():
+                    errors.append(f"{path.relative_to(root)}: unavailable in standalone skill: {link}")
+
 external = set()
 catalog = root / "docs/catalog.md"
 integrations = catalog.read_text(encoding="utf-8").split("## Дизайн и проверка\n", 1)[1]

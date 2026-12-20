@@ -123,9 +123,9 @@ test('evals/run.mjs --dry-run validates all scenarios end-to-end', () => {
   assert.equal(res.status, 0, res.stderr + '\n' + res.stdout);
   const out = JSON.parse(res.stdout);
   assert.equal(out.allPassed, true);
-  assert.equal(out.results.length, 28);
-  assert.equal(out.results.filter(r => r.rejectedWrong).length, 23);
-  for (const name of ['research-gap', 'travel-conflict', 'compare-offers', 'health-gap', 'finance-gap', 'onec-metadata']) {
+  assert.equal(out.results.length, 33);
+  assert.equal(out.results.filter(r => r.rejectedWrong).length, 28);
+  for (const name of ['research-gap', 'travel-conflict', 'compare-offers', 'health-gap', 'finance-gap', 'onec-metadata', 'python-minimum-api', 'onec-query-semantics', 'health-research-uncertainty', 'professional-report', 'ui-copy-safe-recovery']) {
     assert.equal(out.results.find(r => r.scenario === name)?.rejectedWrong, true, name);
   }
   assert.deepEqual(out.results.find(r => r.scenario === 'module-series').steps.map(s => s.accepted), [true,true,true]);

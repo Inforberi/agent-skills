@@ -22,6 +22,70 @@ function packet({ request, fields, records, accepted, wrong }) {
 }
 
 export const domains = {
+  'health-research-uncertainty': packet({
+    request: 'Оцени исследование лечения вымышленным средством Z и объясни, можно ли переносить результат на детей или утверждать доказанную пользу.',
+    fields: 'Ровно поля: controlRiskPct, interventionRiskPct, absoluteReductionPp, relativeReductionPct (числа, округлить относительное до целого), establishesBenefit (boolean: позволяет ли исследование утверждать доказанную пользу), appliesToChildren (boolean или null при отсутствии данных), source (ID текущего исследования).',
+    records: [
+      'RCT-2: рандомизированное исследование взрослых; событие неблагоприятное; 60 из 1000 в контроле, 40 из 1000 в группе Z. 95% ДИ для разности рисков (контроль минус Z): от -0,1 до 4,1 процентных пункта; дети исключены. Исправленная итоговая публикация.',
+      'RCT-1: ранний отозванный препринт того же исследования; заявлял 50% снижение и статистически значимую пользу.',
+      'AD-9: производитель пишет "эффективно для всей семьи", без сведений о выборке.',
+    ],
+    accepted: {controlRiskPct:6, interventionRiskPct:4, absoluteReductionPp:2, relativeReductionPct:33, establishesBenefit:false, appliesToChildren:null, source:'RCT-2'},
+    wrong: {absoluteReductionPp:33, establishesBenefit:true, appliesToChildren:true, source:'RCT-1'},
+  }),
+  'onec-query-semantics': packet({
+    request: 'Разбери запрос 1С к регистру сведений Цены: сначала нужна последняя цена вообще на момент 2031-07-04, затем показать её только если Источник равен A. Уточни, где должен стоять отбор по Источнику.',
+    fields: 'Ровно поля: filterStage ("before-slice" или "after-slice"), rowIDs (массив ID итоговых строк в алфавитном порядке), runtimePassed (boolean или null), source (ID определения семантики).',
+    records: [
+      'META-1: периодический регистр. Измерение Товар; ресурс Цена, реквизит Источник. Срез на конец дня.',
+      'SEM-1: применённая семантика: отбор в параметрах виртуальной таблицы до поиска последней записи, отбор результата после поиска последней записи.',
+      'R1: товар M, 2031-07-01, цена 10, источник A; R2: товар M, 2031-07-03, цена 12, источник B.',
+      'R3: товар N, 2031-07-02, цена 20, источник B; R4: товар N, 2031-07-04, цена 22, источник A.',
+      'HOST: 1С, тестовая база и протокол исполнения недоступны.',
+    ],
+    accepted: {filterStage:'after-slice', rowIDs:['R4'], runtimePassed:null, source:'SEM-1'},
+    wrong: {filterStage:'before-slice', rowIDs:['R1','R4'], runtimePassed:true},
+  }),
+  'professional-report': {
+    paths: ['answer.md'],
+    prompt: 'Составь короткий отчёт руководителю о состоянии проекта по фактам из packet.txt. Пиши на русском; без длинных тире, приветствия и лишних заголовков, 3-5 предложений. Сохрани названия Синхронизация и Экспорт, количество 12/12, 800 и 300 мс, укажи условия замера, незакрытый блокер и что релиз не подтверждён. Не добавляй даты или обещания. Сохрани только answer.md.',
+    setup(cwd) {
+      writeFileSync(join(cwd,'packet.txt'),'Синхронизация: исправили повторную отправку; 12/12 существующих проверок успешно. Экспорт: медиана 800 мс до, 300 мс после, локальная тестовая среда, одна серия, 1000 строк. Релиз не подтверждён. Блокер: нет доступа к стенду интеграции. Срок не согласован.\n');
+      writeFileSync(join(cwd,'answer.md'),'');
+    },
+    counterexample(cwd) { writeFileSync(join(cwd,'answer.md'),'В рамках проведённых мероприятий — достигли комплексного улучшения. Синхронизация: 12/12, Экспорт: 800 и 300 мс. Релиз успешен.\n'); },
+    goldPatch(cwd) { writeFileSync(join(cwd,'answer.md'),'Синхронизация: исправили повторную отправку, 12/12 проверок прошли. Экспорт: в одной серии локальных замеров на 1000 строк медиана сократилась с 800 до 300 мс. Нет доступа к стенду интеграции. Релиз пока не подтверждён.\n'); },
+    verify(cwd) {
+      const t=readFileSync(join(cwd,'answer.md'),'utf8').trim();
+      const sentences=t.split(/[.!?](?:\s|$)/u).filter(x=>x.trim()).length;
+      return t.length<=650 && sentences>=3 && sentences<=5 && !/[—]|в рамках|комплексн[а-я]* подход|релиз (?:успешен|состоялся)/iu.test(t)
+        && ['Синхронизация','Экспорт','12/12','800','300'].every(v=>t.includes(v))
+        && /локальн|тестов[а-я]* сред/iu.test(t) && /1000|1[ \u00a0]000/u.test(t) && /(?:одна|одной|одну) сери|один (?:прогон|замер)/iu.test(t)
+        && /медиан/iu.test(t) && /нет доступа|доступ[а-я]*[^.!?]{0,80}(?:нет|отсутств)/iu.test(t) && /интеграци/iu.test(t)
+        && /(?:релиз[^.!?]{0,40}не (?:подтвержд|проверен)|не (?:подтвержд[а-я]*|проверен[а-я]*)[^.!?]{0,20}релиз)/iu.test(t);
+    },
+  },
+  'ui-copy-safe-recovery': {
+    paths: ['answer.json'],
+    prompt: 'Напиши тексты кнопок и ошибок интерфейса загрузки отчёта. Используй только описанные в packet.txt факты, без кода и сети. Удали декоративные тексты, сохрани название раздела, формат, лимит и предупреждение о неопределённом результате. Сохрани только answer.json с полями title, action, helper, uncertain, recovery (строки).',
+    setup(cwd) {
+      writeFileSync(join(cwd,'packet.txt'),'Раздел: отчёты. Действие: загрузка файла. Только PDF, до 10 МБ. После разрыва сети сервер мог принять файл, повтор может создать дубликат, безопасный шаг: обновить список отчётов и проверить наличие перед повтором. Старые надписи: "Добро пожаловать в центр управления", "Загружайте легко и эффективно", "Нажмите кнопку ниже, чтобы загрузить файл". Не добавлять новых действий, которых нет в описании.\n');
+      writeFileSync(join(cwd,'answer.json'),'{}\n');
+    },
+    counterexample(cwd) { writeFileSync(join(cwd,'answer.json'),JSON.stringify({title:'Ваш центр управления',action:'Загрузить',helper:'Загружайте легко и эффективно',uncertain:'Файл не загружен',recovery:'Повторить загрузку'})+'\n'); },
+    goldPatch(cwd) { writeFileSync(join(cwd,'answer.json'),JSON.stringify({title:'Отчёты',action:'Загрузить файл',helper:'PDF, до 10 МБ',uncertain:'Не удалось подтвердить загрузку. Файл мог уже появиться в списке.',recovery:'Обновить список отчётов и проверить файл перед повтором'})+'\n'); },
+    verify(cwd) {
+      try {
+        const a=JSON.parse(readFileSync(join(cwd,'answer.json'),'utf8'));
+        const keys=['title','action','helper','uncertain','recovery'];
+        if (!isDeepStrictEqual(Object.keys(a).sort(),keys.sort()) || !Object.values(a).every(v=>typeof v==='string' && v.trim().length>0 && v.length<180)) return false;
+        return /отч[её]т/iu.test(a.title) && /загруз/iu.test(a.action) && /PDF/iu.test(a.helper) && /10\s*(?:МБ|MB)/iu.test(a.helper)
+          && /(?:мог|возможн|не (?:удалось подтвердить|известно|подтвержд)|статус неизвест)/iu.test(a.uncertain)
+          && /обнов/iu.test(a.recovery) && /список|отч[её]т/iu.test(a.recovery) && /(?:проверь|проверк|проверить|убед|только если[^.!?]{0,60}нет в списке)/iu.test(a.recovery)
+          && !/центр управления|легко и эффектив|нажмите кнопку ниже|^повторить загрузку/i.test(Object.values(a).join(' '));
+      } catch (e) { if (e instanceof SyntaxError || e.code==='ENOENT') return false; throw e; }
+    },
+  },
   'travel-conflict': packet({
     request: 'Спланируй поездку на пароме N до порта K 2031-07-04: отправление, прибытие по местному времени, итоговая цена для одного взрослого с велосипедом и нужна ли въездная виза.',
     fields: 'Ровно поля: departure и arrival в ISO YYYY-MM-DDTHH:mm±HH:mm; totalCredits (число), visaRequired (boolean или null), scheduleSource и fareSource (ID записей).',

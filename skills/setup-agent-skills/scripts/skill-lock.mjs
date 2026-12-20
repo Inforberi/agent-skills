@@ -334,6 +334,22 @@ function classifyTask(text, requested, changedKeys) {
     profile = domainProfile(first, 'research');
     chosen = modes.get('research');
   }
+  // Explicit prose artifacts win over words in their subject (an article about code
+  // is not a request to edit code). Structured data/files and UI microcopy retain
+  // their artifact workflows; writing can support a later step if actually needed.
+  const structuredArtifact = /(?:\.(?:csv|xlsx?|docx?|pptx?|pdf|ods|odt)(?![\p{L}\p{N}])|(?:from|using|из|на основе|по данным)\s+(?:the\s+)?(?:csv|spreadsheet|таблиц|выгрузк|датасет)|(?:в формате|as (?:a )?)\s*(?:pdf|docx|xlsx)|внешн[а-я]* отч[её]т)/iu.test(entry.firstStep);
+  const interfaceCopy = /^(?:(?:please|пожалуйста)\s+)?(?:напиши|перепиши|отредактируй|улучши|создай|write|rewrite|edit|improve|create)\s+(?:(?:коротк[а-я]*|понятн[а-я]*|нов[а-я]*|ещ[её]|мне|a|the|short|clear|new|concise)\s+)*(?:текст[а-я]* (?:в интерфейсе|кнопок|для кноп[а-я]*|ошибок|в форм[еах])|ui copy|button labels?|microcopy|interface copy)/iu.test(first);
+  if (!chosen && !direct && !interfaceCopy) {
+    profile = domainProfile(first, 'writing');
+    if (profile && structuredArtifact) { chosen = modes.get('document'); profile = null; }
+    else if (profile) chosen = modes.get('writing');
+  }
+  if (!chosen && interfaceCopy) {
+    // A copy-only request does not need the ambient code stack. Named source
+    // files still belong to engineering; the UI profile applies in both modes.
+    chosen = /(?:\b[\p{L}\p{N}_-]+\.(?:tsx?|jsx?|vue|svelte|html|py|rb|kt|swift|dart|bsl)\b|(?:в файле|in file)\s)/iu.test(entry.firstStep) ? code : modes.get('ui-copy');
+    profile = { owner: 'product-ui', path: 'skills/product-ui/references/ui-copy.md' };
+  }
   if (!chosen && textOnly) {
     profile = domainProfile(first, 'general');
     if (profile) chosen = modes.get(profile.intent);
@@ -378,10 +394,10 @@ function classifyTask(text, requested, changedKeys) {
       if (chosen) { onec = chosen.id === 'code' && onecTask; break; }
     }
   }
-  if (requested === 'research' || requested === 'general') profile = domainProfile(first, requested);
+  if (['research','general','writing'].includes(requested)) profile = domainProfile(first, requested);
   chosen ||= modes.get('direct');
   const keys = chosen.key ? [chosen.key] : [];
-  if (chosen.id === 'code' && clauses.some(c => word(chosen.uiTarget).test(c))) keys.push('concern:ui');
+  if (chosen.id === 'code' && (interfaceCopy || clauses.some(c => word(chosen.uiTarget).test(c)))) keys.push('concern:ui');
   if (chosen.id === 'code' && (onec || (requested && word(hints.onec.marker).test(first)))) keys.push('lang:1c');
   if (chosen.id === 'code' && entry.review) keys.push('task:review');
   const positiveQuery = clauses.join('; ').toLowerCase();

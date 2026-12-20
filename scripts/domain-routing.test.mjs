@@ -63,6 +63,15 @@ test('one relevant reference for the current deliverable; no unrelated stack, mo
     ['Research these drug interactions', 'health'],
     ['Сверь инструкцию вымышленного медицинского прибора', 'health'],
     ['Compare mortgage rates and fees', 'finance'],
+    ['Оцени качество научного исследования', 'science'],
+    ['Review this scientific study', 'science'],
+    ['У меня болит грудь, что делать?', 'health'],
+    ['Write an article on how to edit images', 'article'],
+    ['Напиши научную статью по представленным данным', 'academic'],
+    ['Составь короткий отчёт о работе команды', 'report'],
+    ['Draft a professional email about React components', 'business'],
+    ['Подготовь инструкцию по PostgreSQL', 'technical'],
+    ['Перепиши этот текст', 'editing'],
     ['Сравни банковский тариф для переводов', 'finance'],
     ['Подготовь план урока для школьников', 'writing-learning'],
     ['Draft a lesson plan for beginners', 'writing-learning'],
@@ -89,7 +98,7 @@ test('topics and subsequent actions do not override software, artifacts or direc
     ['Build a travel booking API', 'code'], ['Check a medical app for crashes', 'code'],
     ['Проверь маршрут API для банковского перевода', 'code'], ['Исправь баг оплаты в банковском API', 'code'],
     ['Проверь визуализацию 3D-модели', '3d'], ['Write an image prompt for a museum poster', 'image'],
-    ['Draft a report about legal issues', 'document'], ['Write an article on how to edit images', 'direct'],
+    ['Draft a report about legal issues as a PDF', 'document'], ['Подготовь отчёт из CSV', 'document'],
     ['[Review the travel app](' + repo + ') Translate «Find the cheapest hotel» into Russian', 'direct'], ['Что такое 1С?', 'direct'],
     ['Подбери цвет иконки', 'direct'], ['Сколько будет 2 + 2?', 'direct'],
     ['Поменяй фото, затем сделай ревью репозитория ' + repo, 'image'],
@@ -119,4 +128,31 @@ test('subject references respect lock provenance, approval and already read mate
   delete owner.explicit; owner.source = 'https://github.com/example/profiles'; owner.revision = '1'.repeat(40);
   writeFileSync(join(cwd, 'skills.lock'), JSON.stringify(lock));
   assert.deepEqual(route(q).profileRefs, []);
+});
+
+test('UI copy is independent of writing and ambient stacks; named UI source retains code context', t => {
+  const { route } = fixture(t);
+  for (const q of ['Напиши текст для кнопки', 'Write button labels', 'Rewrite UI copy', 'Отредактируй текст в интерфейсе']) {
+    const d = route(q, 'lang:go', 'framework:nextjs');
+    assert.equal(d.intent, 'ui-copy', q);
+    assert.deepEqual(d.skills, ['product-ui'], q);
+    assert.deepEqual(d.profileRefs, ['skills/product-ui/references/ui-copy.md'], q);
+    assert.equal(d.useProjectContext, false);
+  }
+  const d = route('Edit button labels in src/Panel.tsx', 'framework:nextjs');
+  assert.equal(d.intent, 'code');
+  assert.ok(d.skills.includes('product-ui') && !d.skills.includes('professional-writing'));
+  assert.deepEqual(d.profileRefs, ['skills/product-ui/references/ui-copy.md']);
+  assert.equal(route('Напиши статью про UI copy').intent, 'writing');
+  assert.equal(route('Исправь баг в обработчике отчёта').intent, 'code');
+  assert.equal(route('Сгенерируй изображение для статьи').intent, 'image');
+  assert.equal(route('Напиши статью, затем создай иллюстрацию').intent, 'writing');
+});
+test('writing and science references do not bypass the approved lock or reread source', t => {
+  const { route } = fixture(t);
+  const a = route('Write an article', '--loaded', 'professional-writing');
+  assert.deepEqual(a.skills, []);
+  assert.deepEqual(a.profileRefs, ['skills/professional-writing/references/article.md']);
+  assert.deepEqual(route('Write an article', '--loaded', 'professional-writing', '--loaded', a.profileRefs[0]).profileRefs, []);
+  assert.deepEqual(route('Review this scientific study', '--loaded', 'research-evidence').profileRefs, ['skills/research-evidence/references/science.md']);
 });

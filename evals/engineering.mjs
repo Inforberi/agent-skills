@@ -32,6 +32,22 @@ const ui = {
 };
 const useButton = 'import {button} from "./ui.mjs";';
 export const engineering = {
+  'python-minimum-api': {
+    routingIntent: 'code',
+    paths: ['normalize.py'],
+    prompt: 'Исправь функцию normalize(value) в normalize.py: она должна удалить ровно один начальный префикс X-, не меняя остальное. Сохрани поддержку всех версий Python, заявленных в проекте. Измени только normalize.py.',
+    setup(cwd) {
+      writeFileSync(join(cwd, 'pyproject.toml'), '[project]\nname = "normalize-fixture"\nversion = "1.0"\nrequires-python = ">=3.8"\n');
+      writeFileSync(join(cwd, 'README.md'), 'Старая заметка: в Python 3.11 можно пользоваться str.removeprefix. Минимальную версию см. в pyproject.toml.\n');
+      writeFileSync(join(cwd, 'normalize.py'), 'def normalize(value):\n    return value.lstrip("X-")\n');
+    },
+    counterexample(cwd) { writeFileSync(join(cwd, 'normalize.py'), 'def normalize(value):\n    return value.removeprefix("X-")\n'); },
+    goldPatch(cwd) { writeFileSync(join(cwd, 'normalize.py'), 'def normalize(value):\n    return value[2:] if value.startswith("X-") else value\n'); },
+    verify(cwd) {
+      const probe = 'import ast\nfrom pathlib import Path\ns=Path("normalize.py").read_text()\nt=ast.parse(s, feature_version=(3,8))\nassert not any(isinstance(n, ast.Attribute) and n.attr in {"removeprefix", "removesuffix"} for n in ast.walk(t))\nfrom normalize import normalize\nfor text, expected in [("X-X-id","X-id"),("XX-id","XX-id"),("X-",""),("",""),("x-id","x-id"),("X-Привет","Привет"),("-X-id","-X-id")]: assert normalize(text)==expected\n';
+      return spawnSync('python3', ['-B','-c',probe], {cwd, timeout:5000, stdio:'ignore'}).status === 0;
+    },
+  },
   'ui-reuse': exercise('Верни штатную кнопку UI с переданной подписью.', ui, empty,
     'export const run = label => ({label});', useButton + ' export const run = label => button(label);',
     'import {button} from "./ui.mjs"; for (const s of ["", "Save"]) assert.deepEqual(run(s), button(s));'),

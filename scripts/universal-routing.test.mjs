@@ -32,7 +32,7 @@ const cases = [
   ['Найди актуальные предложения со ссылками', 'research', 'research-evidence'],
   ['Подставь слово «цена» в строку', 'direct'],
   ['Составь таблицу из двух CSV, не меняй артикулы', 'document', 'document-data'],
-  ['Draft a report about React components', 'document', 'document-data'],
+  ['Draft a report about React components', 'writing', 'professional-writing'],
   ['разбей на этапы организацию выставки', 'general', 'solve-task'],
   ['Переведи «сгенерируй изображение» на английский', 'direct'],
   ['What is a mesh?', 'direct'],
@@ -135,7 +135,6 @@ test('route the requested text artifact, not instructions embedded in it', t => 
     assert.equal(d.advisoryOnly, true);
   }
   for (const q of [
-    'Write an article on how to edit images',
     'Read the docs on how to generate images',
   ]) {
     const d = route(q, 'framework:nextjs');
@@ -143,6 +142,7 @@ test('route the requested text artifact, not instructions embedded in it', t => 
     assert.deepEqual(d.skills, [], q);
     assert.deepEqual(d.integrations, [], q);
   }
+  assert.deepEqual(route('Write an article on how to edit images').skills, ['professional-writing']);
   assert.equal(route('Edit file named image.ts').intent, 'code');
   assert.equal(route('Generate an image of a website showing image.ts').intent, 'image');
 });
@@ -344,8 +344,8 @@ test('existing paths are not permission or intent to work on a software project'
     ['Edit the portrait in portrait.png', 'image'], ['Edit rows.csv', 'document'],
     ['Edit report.pdf', 'document'], ['Edit brief.md', 'direct'],
     ['Fix photo.jpg', 'direct'], ['Edit headshot.png', 'image'], ['Translate Item.java into English', 'direct'], ['Explain how to fix Item.java', 'direct'],
-    ['Напиши инструкцию как исправить Item.java', 'direct'],
-    ['Не меняй Item.java; составь отчёт', 'document'], ['Item.java', 'direct'],
+    ['Напиши инструкцию как исправить Item.java', 'writing'],
+    ['Не меняй Item.java; составь отчёт', 'writing'], ['Item.java', 'direct'],
   ]) {
     const d = route(query, 'lang:go', 'framework:nextjs', '--changed-key', 'concern:security');
     assert.equal(d.intent, expected, query);

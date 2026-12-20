@@ -58,7 +58,7 @@ test('upgrades a blanket test rule without overriding the project or generating 
   const managed = after.slice(after.indexOf(start), after.indexOf(end));
   // Static installer contract only; actual task behavior requires a live evaluation.
   for (const clause of [/не добавляй рутинно/i, /требования проекта/i, /предложи.+один раз/i,
-    /зафиксируй решение для этой задачи/i, /согласованный тест.+запусти/i, /существующие проверки/i]) {
+    /зафиксируй решение по задаче/i, /согласованный тест.+запусти/i, /существующие проверки/i]) {
     assert.match(managed, clause);
   }
   assert.deepEqual(readdirSync(dir).sort(), ['AGENTS.md']);

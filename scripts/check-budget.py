@@ -70,13 +70,21 @@ SCENARIOS |= {
 }
 # Lazy reference packets are measured independently; they are not added to the native discovery budget.
 DOMAIN_REFS = {
-    "research-evidence": ("travel-local", "find-compare", "legal", "health", "finance"),
+    "research-evidence": ("travel-local", "find-compare", "legal", "health", "finance", "science"),
     "solve-task": ("writing-learning", "calculation-decision"),
 }
 for owner, domains in DOMAIN_REFS.items():
     for domain in domains:
         SCENARIOS[f"domain-{domain}"] = (900, [CORE, f"skills/{owner}/SKILL.md", f"skills/{owner}/references/{domain}.md"])
 SCENARIOS["onec-development"] = (1000, [CORE, "skills/onec-development/SKILL.md"])
+for topic in ("bsl", "queries", "posting", "architecture", "checks"):
+    SCENARIOS[f"onec-{topic}"] = (1200, [CORE, "skills/onec-development/SKILL.md", f"skills/onec-development/references/{topic}.md"])
+SCENARIOS["api-evidence"] = (1400, [*DELIVER, "skills/setup-agent-skills/references/api-evidence.md"])
+SCENARIOS["api-source-index"] = (1800, [*DELIVER, "skills/setup-agent-skills/references/api-evidence.md", "skills/setup-agent-skills/references/source-index.md"])
+SCENARIOS["ui-copy"] = (1250, [CORE, "skills/product-ui/SKILL.md", UI + "ui-copy.md"])
+SCENARIOS["professional-writing"] = (750, [CORE, "skills/professional-writing/SKILL.md"])
+for genre in ("article", "academic", "report", "business", "technical", "editing"):
+    SCENARIOS[f"writing-{genre}"] = (1000, [CORE, "skills/professional-writing/SKILL.md", f"skills/professional-writing/references/{genre}.md"])
 TOTAL_LIMITS = {"design-to-code": 11554}
 
 

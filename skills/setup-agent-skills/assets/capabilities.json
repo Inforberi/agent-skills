@@ -30,7 +30,10 @@
           "(?:rotate|store|revoke|expose|leak(?:ed|ing)?|redact) (?:the |stored )?(?:secrets?|credentials?|api keys?)|(?:secret|credential|api key)s? (?:rotation|storage|exposure|leak)|(?:ротаци|отзыв|утечк|хранени)[а-я]* (?:уч[её]тных данных|секрет|ключей доступа)",
           "(?:drop (?:table|column)|truncate table)|(?:удалени[ея]|удали(?:ть)?) (?:таблиц|столбец|колонк)"
         ],
-        "riskKeys": ["concern:security", "concern:data"],
+        "riskKeys": [
+          "concern:security",
+          "concern:data"
+        ],
         "allOf": [
           "конкурентн|параллельн|гонк[аиу]|одновременн|concurren|race condition|parallel",
           "идемпотент|дедуплик|повтор после|к[эе]широван|блокировк|транзакц|idempoten|deduplic|retr(?:y|ies)|cach(?:e|ing)|lock(?:ing)?\\b|transaction"
@@ -77,6 +80,14 @@
     {
       "id": "design",
       "phrases": "спроектируй интерфейс|создай (?:новый экран|макет в figma|прототип в figma)|(?:create|design) (?:a (?:mockup|prototype) in |in )figma|макет в figma|ревью макета|редизайн макета|проведи design critique|спроектируй дизайн-систему|(?:create|design) (?:a |an |the )?figma (?:prototype|mockup|library)"
+    },
+    {
+      "id": "writing",
+      "key": "task:professional-writing"
+    },
+    {
+      "id": "ui-copy",
+      "key": "concern:ui"
     }
   ],
   "textOnlyStart": "^(?:(?:please|пожалуйста)\\s+)?(?:(?:напиши|подготовь|составь|сделай|дай)\\s+(?:(?:мне|только|короткий|подробный|хороший|лучший)\\s+)*(?:промпт|промт|статью|описание|инструкцию)|(?:write|draft|give me|prepare|create)\\s+(?:(?:a|an|the|only|short|brief|detailed|good|best)\\s+)*(?:prompt|article|description|instructions)|(?:read the docs|explain) on how to)(?![\\p{L}])"

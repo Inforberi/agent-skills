@@ -26,14 +26,20 @@
         {
           "id": "health",
           "label": "Здоровье: медицинский факт, рекомендация или симптом",
-          "topic": "симптом|лекарств|препарат|лечен|вакцин|противопоказан|побочн[а-я]* эффект|клиническ[а-я]* рекомендац|медицинск|диагноз|медикамент|symptom|medicin|medication|drug interaction|treatment|vaccin|side effects?|contraindication|clinical guideline|medical",
-          "action": "провер|най[дт]|изуч|проанализир|сравни|уточни|оцени|каки[ех]|какой|совмести|безопас|можно ли|нужн|что делать|review|research|verify|check|find|compare|assess|safe|what (?:are|is)|can (?:i|these)|does .{0,45}interact|should (?:i|we)|свер"
+          "topic": "симптом|лекарств|препарат|лечен|вакцин|противопоказан|побочн[а-я]* эффект|клиническ[а-я]* рекомендац|медицинск|диагноз|медикамент|symptom|medicin|medication|drug interaction|treatment|vaccin|side effects?|contraindication|clinical guideline|medical|заболел|болит|болезн|лихорадк|температур[а-я]* (?:тела|реб[её]нка)|беременност|давлени[ея] (?:крови|у меня)|анализ крови|головн[а-я]* бол|опухол|здоровь|педиатр|психиатр|fever|headache|chest pain|blood pressure|pregnan|medical advice|blood test|health (?:risk|advice)",
+          "action": "провер|най[дт]|изуч|проанализир|сравни|уточни|оцени|каки[ех]|какой|совмести|безопас|можно ли|нужн|что делать|review|research|verify|check|find|compare|assess|safe|what (?:are|is)|can (?:i|these)|does .{0,45}interact|should (?:i|we)|свер|почему|болит|заболел|что (?:это|значит)|как (?:лечить|снизить)|why|how (?:to treat|long)|i have|my child has|у меня|у реб[её]нка"
         },
         {
           "id": "finance",
           "label": "Финансовые условия, проценты, комиссии или риск",
           "topic": "ипотек|кредит|вклад|инвестиц|облигаци|налог|процентн[а-я]* ставк|комисси[яиюй]|курс валют|mortgage|loans?\\b|deposit rate|investment|bond yield|interest rate|exchange rate|tax (?:rate|liability)|fees?\\b|банковск[а-я]* тариф",
           "action": "провер|най[дт]|подбер|подбери|оцени|свер|сравни|рассчит|посчитай|стоит ли|како[йв]|какие|как[а-я]* ставк|сколько|что выгоднее|review|verify|research|check|find|compare|calculat|assess|which|how much|what (?:is|are)|should (?:i|we)"
+        },
+        {
+          "id": "science",
+          "label": "Наука, исследования и качество доказательств",
+          "topic": "научн[а-я]* исследован|мета[ -]?анализ|систематическ[а-я]* обзор|рандомизированн[а-я]* исследован|научн[а-я]* публикац|репликац|scientific (?:study|studies|research|paper)|meta[- ]analysis|systematic review|research (?:study|paper)|replication|study (?:design|results)|causal evidence",
+          "action": "проверь|оцени|изучи|разбери|проанализир|сравни|найди|подтверди|review|verify|research|assess|compare|analy[sz]e|check|find|evaluate|what (?:is|are)"
         }
       ]
     },
@@ -52,6 +58,48 @@
           "label": "Расчёт с условиями, проверка модели или выбор по критериям",
           "topic": "безубыточност|чувствительност|взвешенн[а-я]* (?:оценк|критери)|единиц[а-я]* измерени|погрешност|вероятност|вариант[а-я]* по критери|формул[а-я]* (?:и |с )?проверк|докажи|доказательство|break[- ]even|sensitivity|weighted (?:score|criteria)|units of measure|error margin|probabilit|decision matrix|trade[- ]offs?|prove (?:that|whether)|proof\\b",
           "action": "рассчит|посчитай|вычисл|сравни|реши|обоснуй|покажи|проверь|провер|построй|докажи|най[дт]|calculate|compute|compare|derive|solve|show|check|build|prove|estimate"
+        }
+      ]
+    },
+    {
+      "intent": "writing",
+      "owner": "professional-writing",
+      "profiles": [
+        {
+          "id": "academic",
+          "label": "Научная статья",
+          "topic": "^(?:(?:please|пожалуйста|instead|лучше)\\s+)?(?:напиши|составь|подготовь|создай|сделай|перепиши|отредактируй|уточни|улучши|сократи|поправь|write|draft|prepare|create|edit|revise|rewrite|polish|shorten|improve)\\s+(?:(?:мне|нам|коротк[а-я]*|подробн[а-я]*|профессиональн[а-я]*|готов[а-я]*|эт(?:от|у|а|о|и)|наш[а-я]*|мо[йюе]|нов[а-я]*|выверенн[а-я]*|a|an|the|my|this|our|short|brief|concise|detailed|professional|new)\\s+)*(?:научн[а-я]* (?:стать|публикац|рукопис)|(?:scientific|academic|research) (?:article|paper|manuscript)|manuscript)",
+          "action": "напиши|составь|подготовь|создай|сделай|перепиши|отредактируй|улучши|сократи|поправь|write|draft|prepare|create|edit|revise|rewrite|polish|shorten|improve"
+        },
+        {
+          "id": "article",
+          "label": "Статья, эссе, публикация",
+          "topic": "^(?:(?:please|пожалуйста|instead|лучше)\\s+)?(?:напиши|составь|подготовь|создай|сделай|перепиши|отредактируй|уточни|улучши|сократи|поправь|write|draft|prepare|create|edit|revise|rewrite|polish|shorten|improve)\\s+(?:(?:мне|нам|коротк[а-я]*|подробн[а-я]*|профессиональн[а-я]*|готов[а-я]*|эт(?:от|у|а|о|и)|наш[а-я]*|мо[йюе]|нов[а-я]*|выверенн[а-я]*|a|an|the|my|this|our|short|brief|concise|detailed|professional|new)\\s+)*(?:стать[юяе]|эссе|публикаци[юя]|пост(?:\\s|$)|(?:article|essay|blog (?:post|article)|opinion piece|post)\\b)",
+          "action": "напиши|составь|подготовь|создай|сделай|перепиши|отредактируй|улучши|сократи|поправь|write|draft|prepare|create|edit|revise|rewrite|polish|shorten|improve"
+        },
+        {
+          "id": "report",
+          "label": "Отчёт, записка или сводка",
+          "topic": "^(?:(?:please|пожалуйста|instead|лучше)\\s+)?(?:напиши|составь|подготовь|создай|сделай|перепиши|отредактируй|уточни|улучши|сократи|поправь|write|draft|prepare|create|edit|revise|rewrite|polish|shorten|improve)\\s+(?:(?:мне|нам|коротк[а-я]*|подробн[а-я]*|профессиональн[а-я]*|готов[а-я]*|эт(?:от|у|а|о|и)|наш[а-я]*|мо[йюе]|нов[а-я]*|выверенн[а-я]*|a|an|the|my|this|our|short|brief|concise|detailed|professional|new)\\s+)*(?:отч[её]т(?:\\s|$)|служебн[а-я]* записк|сводк[ау]|(?:report|memo|status update|briefing)\\b)",
+          "action": "напиши|составь|подготовь|создай|сделай|перепиши|отредактируй|улучши|сократи|поправь|write|draft|prepare|create|edit|revise|rewrite|polish|shorten|improve"
+        },
+        {
+          "id": "business",
+          "label": "Письмо или деловой текст",
+          "topic": "^(?:(?:please|пожалуйста|instead|лучше)\\s+)?(?:напиши|составь|подготовь|создай|сделай|перепиши|отредактируй|уточни|улучши|сократи|поправь|write|draft|prepare|create|edit|revise|rewrite|polish|shorten|improve)\\s+(?:(?:мне|нам|коротк[а-я]*|подробн[а-я]*|профессиональн[а-я]*|готов[а-я]*|эт(?:от|у|а|о|и)|наш[а-я]*|мо[йюе]|нов[а-я]*|выверенн[а-я]*|a|an|the|my|this|our|short|brief|concise|detailed|professional|new)\\s+)*(?:письм[оа]|сообщени[ея]|делов[а-я]* переписк|коммерческ[а-я]* предложени|(?:email|e-mail|message|business letter|letter|proposal)\\b)",
+          "action": "напиши|составь|подготовь|создай|сделай|перепиши|отредактируй|улучши|сократи|поправь|write|draft|prepare|create|edit|revise|rewrite|polish|shorten|improve"
+        },
+        {
+          "id": "technical",
+          "label": "Инструкция или документация",
+          "topic": "^(?:(?:please|пожалуйста|instead|лучше)\\s+)?(?:напиши|составь|подготовь|создай|сделай|перепиши|отредактируй|уточни|улучши|сократи|поправь|write|draft|prepare|create|edit|revise|rewrite|polish|shorten|improve)\\s+(?:(?:мне|нам|коротк[а-я]*|подробн[а-я]*|профессиональн[а-я]*|готов[а-я]*|эт(?:от|у|а|о|и)|наш[а-я]*|мо[йюе]|нов[а-я]*|выверенн[а-я]*|a|an|the|my|this|our|short|brief|concise|detailed|professional|new)\\s+)*(?:инструкци[юя]|руководство|документаци[юя]|описание API|(?:instructions?|manual|user guide|documentation|api documentation|technical guide)\\b)",
+          "action": "напиши|составь|подготовь|создай|сделай|перепиши|отредактируй|улучши|сократи|поправь|write|draft|prepare|create|edit|revise|rewrite|polish|shorten|improve"
+        },
+        {
+          "id": "editing",
+          "label": "Редактура, описание или резюме текста",
+          "topic": "^(?:(?:please|пожалуйста|instead|лучше)\\s+)?(?:напиши|составь|подготовь|создай|сделай|перепиши|отредактируй|уточни|улучши|сократи|поправь|write|draft|prepare|create|edit|revise|rewrite|polish|shorten|improve)\\s+(?:(?:мне|нам|коротк[а-я]*|подробн[а-я]*|профессиональн[а-я]*|готов[а-я]*|эт(?:от|у|а|о|и)|наш[а-я]*|мо[йюе]|нов[а-я]*|выверенн[а-я]*|a|an|the|my|this|our|short|brief|concise|detailed|professional|new)\\s+)*(?:текст(?:\\s|$)|описани[ея]|абзац|резюме текста|(?:text|copy|description|paragraph|summary)\\b)",
+          "action": "напиши|составь|подготовь|создай|сделай|перепиши|отредактируй|улучши|сократи|поправь|write|draft|prepare|create|edit|revise|rewrite|polish|shorten|improve"
         }
       ]
     }
