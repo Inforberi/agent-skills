@@ -63,7 +63,7 @@
       "id": "image",
       "key": "task:visual-assets",
       "action": "созда|сгенериру|отрису|нарису|отредактиру|смени|замени|убери|удали|поменяй|обработа|обработай|измени|вырежи|обрежь|дорисуй|edit|generate|create|draw|paint|illustrate|remove|replace|change|retouch|crop|сделай",
-      "target": "фотограф|фото|изображени|картинк|иллюстрац|портрет|логотип|аватар|постер|рисунок|(?<!\\w)(?:photos?|photograph|pictures?|images?|illustration|portrait|artwork|thumbnail|logo|poster)(?!\\w)|[\\p{L}\\p{N}_-]+\\.(?:jpe?g|png|gif|webp|heic|tiff?|avif)(?![\\p{L}\\p{N}_-]|\\.[\\p{L}\\p{N}])",
+      "target": "промп?т для карточки товара|prompt for (?:a |the )?product card|фотограф|фото|изображени|картинк|иллюстрац|портрет|логотип|аватар|постер|рисунок|(?<!\\w)(?:photos?|photograph|pictures?|images?|illustration|portrait|artwork|thumbnail|logo|poster)(?!\\w)|[\\p{L}\\p{N}_-]+\\.(?:jpe?g|png|gif|webp|heic|tiff?|avif)(?![\\p{L}\\p{N}_-]|\\.[\\p{L}\\p{N}])",
       "phrases": "сгенерируй фото|ретушир",
       "standalone": "нарисуй|убери фон|remove background",
       "contextual": {
@@ -79,7 +79,7 @@
     },
     {
       "id": "design",
-      "phrases": "спроектируй интерфейс|(?:предложи|создай) концепт интерфейса|(?:propose|create) (?:a |an )?(?:ui|interface) concept|создай (?:новый экран|макет в figma|прототип в figma)|(?:create|design) (?:a (?:mockup|prototype) in |in )figma|макет в figma|ревью макета|редизайн макета|проведи design critique|спроектируй дизайн-систему|(?:create|design) (?:a |an |the )?figma (?:prototype|mockup|library)"
+      "phrases": "спроектируй интерфейс|(?:предложи|создай) (?:концепт|концепцию) интерфейса|(?:propose|create) (?:a |an )?(?:ui|interface) concept|создай (?:новый экран|макет в figma|прототип в figma)|(?:create|design) (?:a (?:mockup|prototype) in |in )figma|макет в figma|ревью макета|редизайн макета|проведи design critique|спроектируй дизайн-систему|(?:create|design) (?:a |an |the )?figma (?:prototype|mockup|library)"
     },
     {
       "id": "writing",

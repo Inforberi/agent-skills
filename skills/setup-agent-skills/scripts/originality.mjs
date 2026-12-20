@@ -3,11 +3,10 @@
 const modifier = /^(?:original|unique|unusual|unconventional|non[- ]standard|distinctive|оригинальн[а-яё]*|уникальн[а-яё]*|необычн[а-яё]*|нестандартн[а-яё]*|небанальн[а-яё]*)\s+/iu;
 // A creation verb plus a novelty modifier needn't name one of a fixed list of
 // domains (recipes, lessons, products …). Exclude literal data operations.
-const literal = /^(?:(?:[\p{L}\p{N}_-]+|\d+)\s+){0,3}(?:identifiers?|ids?|uuids?|keys?|indexes|indices|index|constraint|hash(?:es)?|tokens?|passwords?|lists?|arrays?|filenames?|slugs?|strings?|values?|elements?|items?|numbers?|codes?|combinations?|permutations?|rows?|columns?|records?|entries|entry|bytes?|copy|duplicates?|идентификатор[а-яё]*|ключ[а-яё]*|индекс[а-яё]*|ограничени[а-яё]*|х[эе]ш[а-яё]*|токен[а-яё]*|парол[а-яё]*|массив[а-яё]*|спис(?:ок|к[а-яё]*)|значени[а-яё]*|элемент[а-яё]*|числ[а-яё]*|строк[а-яё]*|комбинаци[а-яё]*|перестанов[а-яё]*|столб[а-яё]*|запис[ьи][а-яё]*|код(?:ы|а|ов)?|копи[яиюй]|исходник[а-яё]*)(?![\p{L}\p{N}_-])/iu;
+const literal = /^(?:(?:[\p{L}\p{N}_-]+|\d+)\s+){0,3}(?:identifiers?|ids?|uuids?|keys?|indexes|indices|index|constraint|hash(?:es)?|tokens?|passwords?|lists?|arrays?|filenames?|slugs?|strings?|values?|elements?|items?|numbers?|codes?|combinations?|permutations?|rows?|columns?|records?|entries|entry|bytes?|sources?|source files?|originals?|copy|duplicates?|идентификатор[а-яё]*|ключ[а-яё]*|индекс[а-яё]*|ограничени[а-яё]*|х[эе]ш[а-яё]*|токен[а-яё]*|парол[а-яё]*|массив[а-яё]*|спис(?:ок|к[а-яё]*)|значени[а-яё]*|элемент[а-яё]*|числ[а-яё]*|строк[а-яё]*|комбинаци[а-яё]*|перестанов[а-яё]*|столб[а-яё]*|запис[ьи][а-яё]*|код(?:ы|а|ов)?|копи[яиюй]|исходник[а-яё]*|источник[а-яё]*)(?![\p{L}\p{N}_-])/iu;
 const qualifier = /^(?:(?:коротк[а-яё]*|вступительн[а-яё]*|визуальн[а-яё]*|short|opening|visual)\s+){0,3}/iu;
-const create = /^(?:(?:please|пожалуйста)\s+)?(?:придумай|предложи|сделай|создай|напиши|перепиши|составь|подготовь|нарисуй|сгенерируй|спроектируй|сверстай|разработай|хочу|i want|we need|нуж(?:на|но|ен|ны)|suggest|propose|invent|write|rewrite|draft|design|draw|create|generate|build|develop|make|give me|come up with)\s+(?:(?:мне|нам|одну|один|одно|для меня|действительно|по-настоящему|an?|the|me|some|one|truly|really)\s+)*/iu;
-const brainstorm = /^(?:(?:please|пожалуйста)\s+)?(?:brainstorm(?:ing)?\b|(?:придумай|предложи|накидай|come up with|invent)\s+(?:(?:мне|нам|a|an|some|one|new|нов[а-яё]*|бизнес|business)[- ])*(?:иде[юяий]|ideas?)(?![\p{L}\p{N}_-]))/iu;
-const direction = /^(?:(?:сделай|реши|предложи|хочу|нужно)\s+(?:это\s+)?(?:оригинально|необычно|нестандартно|уникально|не по шаблону|не как у всех)|(?:make (?:it|this)|do (?:it|this))\s+(?:unique|original|unusual|unconventional|distinctive)|не как у всех)(?![\p{L}\p{N}_-])/iu;
+const create = /^(?:(?:please|пожалуйста)\s+)?(?:придумай|предложи|накидай|сделай|создай|напиши|перепиши|составь|подготовь|нарисуй|сгенерируй|спроектируй|сверстай|разработай|хочу|i want|we need|нуж(?:на|но|ен|ны)|brainstorm|suggest|propose|invent|write|rewrite|draft|design|draw|create|generate|build|develop|make|give me|come up with)\s+(?:(?:мне|нам|одну|один|одно|для меня|действительно|по-настоящему|an?|the|me|some|one|truly|really)\s+)*/iu;
+const direction = /^(?:(?:сделай|реши|предложи|давай|хочу|нужно)\s+(?:это\s+)?(?:оригинально|необычно|нестандартно|уникально|не по шаблону|не как у всех)|(?:make (?:it|this)|do (?:it|this))\s+(?:unique|original|unusual|unconventional|distinctive|not like everyone else)|не как у всех|not like everyone else)(?![\p{L}\p{N}_-])/iu;
 
 // Mask quoted data at the same offsets; do not strip a word from a supplied
 // title, an example prompt, a backtick identifier or somebody else's sentence.
@@ -33,7 +32,8 @@ export function originalityRequest(firstStep) {
   const style = /^(?:необычн[а-яё]*|оригинальн[а-яё]*|нестандартн[а-яё]*|unique|unusual|distinctive)\s+(?:композици[яю]|ракурс|подач[ау]|стиль|composition|perspective|style)$/iu;
   const literalTarget = /^(?:(?:add|fix|make|change|set|создай|добавь|исправь|сделай|измени)\s+)(?:an? |the )?/iu.exec(first);
   if (literalTarget && literal.test(first.slice(literalTarget[0].length))) return null;
-  if (clauses.some(clause => direction.test(clause.trim()) || (head && style.test(clause.trim()))) || brainstorm.test(first)) return firstStep;
+  // Asking for ideas alone says nothing about how novel they should be.
+  if (clauses.some(clause => direction.test(clause.trim()) || (head && style.test(clause.trim())))) return firstStep;
   if (head && (/(?:не как у всех|не по шаблону)[.!?\s]*$/iu.test(first)
     || /^(?:что-(?:нибудь|то)|something)\s+(?:необычн[а-яё]*|нестандартн[а-яё]*|оригинальн[а-яё]*|unusual|original|unique)(?![\p{L}\p{N}_])/iu.test(first.slice(head[0].length)))) return firstStep;
   if (/^(?:найди|find)\s+(?:an?\s+)?(?:unique|original|оригинальн[а-яё]*|уникальн[а-яё]*)\s+(?:иде[юяий]|ideas?)(?![\p{L}\p{N}_-])/iu.test(first)) return firstStep;
