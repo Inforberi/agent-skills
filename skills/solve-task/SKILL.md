@@ -9,4 +9,4 @@ For a simple request, do it directly. For several dependent outputs, keep only t
 
 Choose the least costly available method that can actually produce and verify this stage. Reuse an existing artifact. Prefer a deterministic transformation for exact requirements. Load one specialist only where needed; instructions cannot grant access, tools or permission. Ask a single material question if missing input would change the outcome.
 
-Check the delivered artifact against the original request, not the plan. Preserve constraints across handoffs. Distinguish observed results, assumptions and unverified parts. No extra files, purchases, external actions or project tests merely to complete the workflow.
+Check the delivered artifact against the original request, not the plan. Preserve constraints across handoffs. Distinguish observed results, assumptions and unverified parts. If an input or tool is missing, deliver the verified part and name what would resolve the gap. No extra files, purchases, external actions or project tests merely to complete the workflow.

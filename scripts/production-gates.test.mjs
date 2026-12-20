@@ -37,6 +37,41 @@ test('recognized pytest takes precedence over a successful but irrelevant unitte
   assert.notEqual(r.check(process.execPath, '-e', 'process.exit(0)'), 'PASS');
 });
 
+test('do not propose pytest for a project that declares stdlib unittest', t => {
+  const r = fixture(t);
+  r.put('AGENTS.md', 'Run `python3 -m unittest discover`.\n');
+  r.put('pyproject.toml', '[project]\nname="calc"\n');
+  r.put('tests/test_calc.py', 'import unittest\n'); r.put('calc.py', 'A=1\n'); r.commit();
+  r.put('calc.py', 'A=2\n');
+  const plan = r.json('affected-checks','--json');
+  assert.deepEqual(plan.targeted, []);
+  assert.deepEqual(plan.full, [{ cwd: '.', command: 'python3 -m unittest discover' }]);
+});
+
+test('pytest config sections are runner evidence, a generic INI file is not', t => {
+  const r = fixture(t);
+  for (const [dir,file,data] of [['one','setup.cfg','[tool:pytest]'],['two','tox.ini','[pytest]'],['three','setup.cfg','[metadata]']]) {
+    r.put(dir+'/'+file, data+'\n'); r.put(dir+'/thing.py', 'X=1\n');
+  }
+  r.commit(); for (const dir of ['one','two','three']) r.put(dir+'/thing.py', 'X=2\n');
+  const plan = r.json('affected-checks','--json');
+  assert.deepEqual(plan.targeted.map(x => [x.cwd,x.command]), [['one','pytest'],['two','pytest']]);
+  assert.equal(plan.incomplete,true);
+});
+
+test('use the declared pytest launcher and only live tests from the affected Python module', t => {
+  const r = fixture(t);
+  r.put('pkg/AGENTS.md', 'Run `uv run pytest`.\n');
+  r.put('pkg/requirements-dev.txt', 'pytest\n');
+  r.put('pkg/calc.py', 'N=1\n'); r.put('pkg/tests/test_calc.py', 'def test_value(): pass\n');
+  r.put('pkg/nested/.pytest.ini', ''); r.put('pkg/nested/test_calc.py', 'def test_other(): pass\n');
+  r.commit(); r.put('pkg/calc.py', 'N=2\n');
+  const commands = () => r.json('affected-checks','--json').targeted.map(({cwd, command}) => [cwd, command]);
+  assert.deepEqual(commands(), [['pkg', 'uv run pytest tests/test_calc.py']]);
+  rmSync(join(r.cwd, 'pkg/tests/test_calc.py'));
+  assert.deepEqual(commands(), [['pkg', 'uv run pytest']]);
+});
+
 test('all fallback commands must pass; opaque CI cannot become PASS', t => {
   const r = fixture(t);
   r.put('Makefile','test:\n\t@true\ntypecheck:\n\t@true\n'); r.commit();

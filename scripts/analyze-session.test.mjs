@@ -123,8 +123,9 @@ test('evals/run.mjs --dry-run validates all scenarios end-to-end', () => {
   assert.equal(res.status, 0, res.stderr + '\n' + res.stdout);
   const out = JSON.parse(res.stdout);
   assert.equal(out.allPassed, true);
-  assert.equal(out.results.length, 22);
-  assert.equal(out.results.filter(r => r.rejectedWrong).length, 17);
+  assert.equal(out.results.length, 23);
+  assert.equal(out.results.filter(r => r.rejectedWrong).length, 18);
+  assert.equal(out.results.find(r => r.scenario === 'research-gap').rejectedWrong, true);
   assert.deepEqual(out.results.find(r => r.scenario === 'module-series').steps.map(s => s.accepted), [true,true,true]);
   assert.ok(out.results.every(r => r.failedBefore && r.rejectedExtra && r.rejectedStaged && r.passedAfter && r.accepted));
 });

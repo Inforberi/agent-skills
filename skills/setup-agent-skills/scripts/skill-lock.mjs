@@ -239,9 +239,23 @@ function matchesTerm(queryText, term) {
   return queryText.includes(lower);
 }
 
+// This is an initial reading recommendation, never a ceiling on verification.
+// Recognize an explicit single-file change boundary, not just a filename mentioned in a request.
+function codeContext(query, flow, changedKeys, word) {
+  const file = String.raw`[\p{L}\p{N}_.@/-]+\.[a-z][a-z0-9]{0,11}(?![\p{L}\p{N}_/-]|\.[\p{L}\p{N}_])`;
+  const scoped = new RegExp(flow.singleFile + '[`"«]?' + file, 'iu').test(query);
+  // Start only at token boundaries so long plain words and paths aren't rescanned at every character.
+  const path = new RegExp(String.raw`(?<![\p{L}\p{N}_.@/-])` + file, 'gu');
+  const local = scoped && new Set([...query.matchAll(path)].map(m => m[0])).size === 1;
+  const extended = changedKeys.some(key => flow.riskKeys.includes(key)) || word(flow.broadImpact).test(query)
+    || flow.criticalChanges.some(pattern => word(pattern).test(query))
+    || (!local && flow.allOf.every(pattern => word(pattern).test(query)));
+  return extended ? 'extended' : local ? 'local' : 'standard';
+}
+
 // Universal routing is opt-in. Unlike legacy --query, ambient stack hints cannot turn an
 // unrelated request into project work. Hints are editable, bilingual and never run tools.
-function classifyTask(text, requested) {
+function classifyTask(text, requested, changedKeys) {
   const hints = JSON.parse(readFileSync(new URL('../assets/capabilities.json', import.meta.url), 'utf8'));
   const modes = new Map(hints.intents.map(rule => [rule.id, rule]));
   modes.set('direct', { id: 'direct' });
@@ -286,8 +300,9 @@ function classifyTask(text, requested) {
   if (chosen.id === 'code' && clauses.some(c => word(chosen.uiTarget).test(c))) keys.push('concern:ui');
   const positiveQuery = clauses.join('; ');
   const flow = chosen.workflow;
-  const workflow = flow && flow.allOf.every(pattern => word(pattern).test(positiveQuery)) ? flow.skill : null;
-  return { intent: chosen.id, useProjectContext: chosen.id === 'code', keys, positiveQuery, workflow,
+  const contextLevel = flow && codeContext(positiveQuery, flow, changedKeys, word);
+  const workflow = contextLevel === 'extended' ? flow.skill : null;
+  return { intent: chosen.id, useProjectContext: chosen.id === 'code', keys, positiveQuery, workflow, contextLevel,
     advisoryOnly: advisoryOnly && chosen.id === 'image' };
 }
 
@@ -298,7 +313,7 @@ function routeSkills(approved, args, values) {
   }
   if (values.task !== undefined && values.query !== undefined) throw new Error('Choose --task or --query, not both');
   if (values.intent !== undefined && values.task === undefined) throw new Error('--intent requires --task');
-  const task = values.task === undefined ? null : classifyTask(values.task, values.intent);
+  const task = values.task === undefined ? null : classifyTask(values.task, values.intent, changedArgKeys);
   if (task && !task.useProjectContext) { args = []; changedArgKeys = []; }
   const routingConfig = JSON.parse(readFileSync(triggersFile, 'utf8'));
   const queryText = task ? ((task.useProjectContext || task.intent === 'design') ? task.positiveQuery : '') : (values.query ?? '').toLowerCase();
@@ -438,6 +453,7 @@ function routeSkills(approved, args, values) {
 
   console.log(JSON.stringify({
     ...(task ? { intent: task.intent, useProjectContext: task.useProjectContext,
+      ...(task.contextLevel ? { contextLevel: task.contextLevel } : {}),
       ...(task.advisoryOnly ? { advisoryOnly: true } : {}) } : {}),
     skills: selected.map(s => s.name),
     allMatched: allMatchedNames,

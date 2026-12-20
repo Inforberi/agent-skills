@@ -47,7 +47,7 @@ const checkCommand = /^(?:(?:make|just|task|composer) [\w:-]+|(?:npm|pnpm|yarn|b
 
 function isCheck(command) {
   if (!checkCommand.test(command)) return false;
-  const target = command.match(/^(?:make|just|task|composer|\w+ run) (.+)$/)?.[1];
+  const target = command.match(/^(?:make|just|task|composer|(?:npm|pnpm|yarn|bun) run) (.+)$/)?.[1];
   return !target || /(?:^|[:-])(?:check|test|typecheck|lint|vet|verify|build|ci)(?:$|[:-])/.test(target);
 }
 
@@ -163,6 +163,11 @@ function inspect(file, path, text, files, readText) {
     }
   }
   if (marker === 'pytest.ini' || marker === '.pytest.ini') { stacks.python = null; stacks.pytest = null; }
+  if (marker === 'setup.cfg' || marker === 'tox.ini') {
+    stacks.python = null;
+    const section = marker === 'setup.cfg' ? /^\s*\[tool:pytest\]\s*$/m : /^\s*\[pytest\]\s*$/m;
+    if (section.test(text)) stacks.pytest = null;
+  }
   if (/^requirements(?:-[\w-]+)?\.txt$/i.test(marker)) {
     stacks.python ??= null;
     for (const name of ['fastapi', 'django', 'flask', 'sqlalchemy', 'pytest', 'redis', 'pymongo']) {
@@ -392,7 +397,7 @@ function main() {
     || /(?:^|\/)\.(?:justfile|pytest\.ini|gitlab-ci\.ya?ml|mcp\.json)$/.test(file)
     || scopes.some(scope => /(?:^|\/)(?:fixtures|__fixtures__)(?:\/|$)/.test(scope) && inScope(file, scope));
   const files = new Set([...tracked, ...untracked].filter(included));
-  const marker = /(?:^|\/)(?:AGENTS\.md|go\.mod|Cargo\.toml|\.?pytest\.ini|pyproject\.toml|requirements(?:-[\w-]+)?\.txt|pom\.xml|build\.gradle(?:\.kts)?|[^/]+\.csproj|composer\.json|mix\.exs|package\.json|GNUmakefile|[Mm]akefile|\.?[Jj]ustfile|Taskfile\.ya?ml|schema\.prisma|sqlc\.ya?ml|tailwind\.config\.[\w]+|tokens\.css|(?:docker-)?compose(?:[.-][\w-]+)?\.ya?ml)$/;
+  const marker = /(?:^|\/)(?:AGENTS\.md|go\.mod|Cargo\.toml|\.?pytest\.ini|setup\.cfg|tox\.ini|pyproject\.toml|requirements(?:-[\w-]+)?\.txt|pom\.xml|build\.gradle(?:\.kts)?|[^/]+\.csproj|composer\.json|mix\.exs|package\.json|GNUmakefile|[Mm]akefile|\.?[Jj]ustfile|Taskfile\.ya?ml|schema\.prisma|sqlc\.ya?ml|tailwind\.config\.[\w]+|tokens\.css|(?:docker-)?compose(?:[.-][\w-]+)?\.ya?ml)$/;
   const isKnownMarker = file => otherCI.test(file) || languageMarkers.has(posix.basename(file)) || marker.test(file) || extraMarkers.test(file) || /^\.github\/workflows\/[^/]+\.ya?ml$/.test(file) || /(?:^|\/)[^/]+\.tf$/i.test(file);
   const scopeKey = JSON.stringify({ scopes, checkTools: Boolean(values['check-tools']) });
   const cacheKey = values['checks-only'] ? null : computeFingerprint(root, repository, scopes, files, isKnownMarker, values['check-tools']);

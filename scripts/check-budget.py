@@ -89,11 +89,13 @@ def main():
         if actual > limit:
             errors.append(f"{label}: {actual} {unit}, limit {limit}")
 
-    paths = [ROOT / "AGENTS.md", *sorted((ROOT / "skills").rglob("*.md"))]
+    paths = [ROOT / "AGENTS.md", ROOT / "START.md", *sorted((ROOT / "skills").rglob("*.md"))]
     for path in paths:
         name = path.relative_to(ROOT).as_posix()
         if name == VENDORED:
             limit = bundle_limits["ponytail"]
+        elif name == "START.md":
+            limit = 360  # Portable copy/paste entry; not added to native metadata.
         elif name in ("AGENTS.md", CORE):
             limit = 450
         elif path.name == "SKILL.md":

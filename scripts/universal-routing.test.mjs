@@ -206,10 +206,79 @@ test('compare artifacts, not every request containing compare', t => {
 test('compound concurrency bugs select a delivery workflow; simple code or text does not', t => {
   const { route } = fixture(t);
   const bug = 'Почини dispatcher: иногда конкурентная отправка разных счетов возвращает не тот результат. Сохрани текущий API, независимость ключей, дедупликацию одинаковых запросов, повтор после ошибки и кэширование успеха. Измени только src/dispatch.mjs, новых постоянных тестов не добавляй, результат проверь.';
-  assert.deepEqual(route(bug, 'lang:javascript').skills, ['deliver-feature']);
+  const scoped = route(bug, 'lang:javascript');
+  assert.equal(scoped.contextLevel, 'local');
+  assert.deepEqual(scoped.skills, []);
   assert.deepEqual(route(bug, '--loaded', 'deliver-feature').skills, []);
   assert.ok(route('Fix concurrent retries and deduplication in the dispatcher').skills.includes('deliver-feature'));
   assert.ok(!route('Rename the concurrent dispatcher module').skills.includes('deliver-feature'));
   assert.ok(!route('Исправь баг в поле формы').skills.includes('deliver-feature'));
   assert.ok(!route('Напиши статью про конкурентность, кэширование и баг контроллера').skills.includes('deliver-feature'));
+});
+
+test('code reading depth uses evidence of scope; no change to legacy or non-code routes', t => {
+  const { cwd, route, run } = fixture(t);
+  for (const q of [
+    'Fix the dispatcher with concurrent retries. Only edit src/dispatch.mjs.',
+    'Исправь баг. Измени только в файле `src/fix.ts`.',
+    'Fix concurrent retries in the module; change only my-lib.py; check my-lib.py.',
+  ]) {
+    const d = route(q);
+    assert.equal(d.contextLevel, 'local', q);
+    assert.ok(!d.skills.includes('deliver-feature'), q);
+  }
+  assert.equal(route('Fix the bug in the handler').contextLevel, 'standard');
+  assert.equal(route('Fix the bug in the handler ' + 'carefully '.repeat(60)).contextLevel, 'standard');
+  for (const q of [
+    'Fix concurrent retries in a dispatcher, only change a.mjs and b.mjs.',
+    'Fix deduplication across modules in the dispatcher.',
+    'Исправь миграцию данных. Измени только src/fix.py.',
+    'Fix payment transaction settlement. Only edit src/pay.go.',
+    'Change the handler to rotate API keys. Only edit keys.py.',
+    'Fix the migration to drop column legacy. Only edit migrate.ts.',
+  ]) {
+    const d = route(q);
+    assert.equal(d.contextLevel, 'extended', q);
+    assert.ok(d.skills.includes('deliver-feature'), q);
+  }
+  assert.equal(route('Почини модуль, не меняй миграцию данных. Измени только fix.py.').contextLevel, 'local');
+  assert.equal(route('Fix a bug in the button. Only edit ui.ts; do not change payment processing or rotate credentials.').contextLevel,'local');
+  const photo = route('Generate an image of a website with buttons', 'db:postgresql', '--changed-key', 'concern:security');
+  assert.equal(photo.contextLevel, undefined);
+  assert.deepEqual(photo.skills, ['visual-assets']);
+  // Legacy --query is still a registry lookup, not a workflow selector.
+  writeFileSync(join(cwd, 'skills.lock'), readFileSync(seed));
+  const old = run('--query', 'fix concurrent retries in the dispatcher', '--detail');
+  assert.equal(old.status, 0, old.stderr);
+  const legacy = JSON.parse(old.stdout);
+  assert.equal(legacy.contextLevel, undefined);
+  assert.ok(!legacy.skills.includes('deliver-feature'));
+});
+
+test('scoped code still gets relevant checks and specialists for review or high-impact changes', t => {
+  const { route } = fixture(t);
+  const local = route('Fix the handler. Only edit api.go.', 'lang:go');
+  assert.equal(local.contextLevel, 'local');
+  assert.deepEqual(local.skills, ['go-backend']);
+  // The actual change touches the security boundary, not just a repo that happens to contain one.
+  const change = route('Fix the handler. Only edit api.go.', 'lang:go','db:postgresql','--changed-key','concern:security');
+  assert.equal(change.contextLevel, 'extended');
+  assert.deepEqual(new Set(change.skills), new Set(['go-backend','postgresql','deliver-feature']));
+  const ambient = route('Fix the handler. Only edit api.go.', 'lang:go','concern:security');
+  assert.equal(ambient.contextLevel, 'local');
+  const review = route('Code review for an authorization change across services', 'lang:go', 'db:postgresql');
+  assert.equal(review.contextLevel, 'extended');
+  assert.deepEqual(new Set(review.skills), new Set(['go-backend','postgresql','code-review']));
+});
+
+test('official legal rule in supplied records is research, not a coding or browsing request', t => {
+  const { route } = fixture(t);
+  const query = 'Проверь действующую на 2031-07-01 норму вымышленного реестра Northbridge: срок подачи и размер штрафа. Используй только приложенные записи, без сети. Сохрани только answer.json с полями days (число), fine (число или null, если не подтверждён), source (ID действующей записи).';
+  const d = route(query, 'lang:go');
+  assert.equal(d.intent, 'research');
+  assert.deepEqual(d.skills, ['research-evidence']);
+  assert.deepEqual(d.suggestedFinds, []);
+  assert.deepEqual(d.integrations, []);
+  assert.equal(route('Добавь поле штрафа в API').intent, 'code');
+  assert.equal(route('Что такое штраф?').intent, 'direct');
 });

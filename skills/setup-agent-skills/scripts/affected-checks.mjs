@@ -67,30 +67,44 @@ export function dependentGoPackages(rows, dirs, rel) {
   return { packages: [...changed].map(rel).sort() };
 }
 
-function pythonTests(root, projectDir, files, tracked) {
-  const tests = new Set();
-  for (const file of files) {
-    const name = file.split('/').at(-1).replace(/\.py$/, '');
-    if (!existsSync(join(root, file))) continue;
-    if (/^test_|_test$/.test(name)) { tests.add(file); continue; }
-    for (const candidate of tracked) {
-      const base = candidate.split('/').at(-1);
-      if ((base === `test_${name}.py` || base === `${name}_test.py`) && join(root, candidate).startsWith(projectDir + sep)) tests.add(candidate);
-    }
+function pythonOwner(file, modules) {
+  let dir = dirname(file);
+  while (true) {
+    if (Object.hasOwn(modules.get(dir)?.stacks ?? {}, 'python')) return dir;
+    if (dir === '.') return null;
+    dir = dirname(dir);
   }
-  return [...tests].map(file => relative(projectDir, join(root, file)).split(sep).join('/')).sort();
 }
 
-// Follow declared workspace dependencies without executing project scripts.
-function fullChecks(root, paths, result) {
+function pythonTests(root, cwd, files, tracked, modules) {
+  const tests = new Set(), wanted = new Set();
+  for (const file of files) {
+    if (!existsSync(join(root, file))) continue;
+    const name = file.split('/').at(-1).slice(0, -3);
+    if (/^test_|_test$/.test(name)) { tests.add(file); continue; }
+    wanted.add(`test_${name}.py`); wanted.add(`${name}_test.py`);
+  }
+  // Match once per affected Python module, not once per changed source file.
+  if (wanted.size) for (const candidate of tracked) {
+    if (wanted.has(candidate.slice(candidate.lastIndexOf('/') + 1)) && pythonOwner(candidate, modules) === cwd
+        && existsSync(join(root, candidate))) tests.add(candidate);
+  }
+  return [...tests].map(file => relative(join(root, cwd), join(root, file)).split(sep).join('/')).sort();
+}
+
+function detectedModules(root, result) {
   const detector = fileURLToPath(new URL('./detect-stack.mjs', import.meta.url));
   const scan = run(process.execPath, [detector, '--checks-only'], root);
   if (scan.status !== 0) {
     result.notes.push('Нет данных о модулях. Сверь обязательные проверки с CI.');
     result.incomplete = true;
-    return [];
+    return new Map();
   }
-  const modules = new Map(JSON.parse(scan.stdout).modules.map(m => [m.path, m]));
+  return new Map(JSON.parse(scan.stdout).modules.map(m => [m.path, m]));
+}
+
+// Follow declared workspace dependencies without executing project scripts.
+function fullChecks(root, paths, result, modules) {
   const selected = new Set();
   for (const module of modules.values()) if (module.unresolvedCI?.length) {
     result.incomplete = true;
@@ -173,7 +187,8 @@ export function plan(root, paths, { targets = true } = {}) {
     if (riskyFile.test(path) || riskyPath.test(path)) result.escalate.push(path);
   }
   const code = paths.filter(path => !isDocsOnly([path]));
-  result.full = fullChecks(root, code, result);
+  const modules = detectedModules(root, result);
+  result.full = fullChecks(root, code, result, modules);
   if (!targets) return result;
   const groups = new Map();
   const unknown = [];
@@ -182,9 +197,10 @@ export function plan(root, paths, { targets = true } = {}) {
     let markers;
     if (path.endsWith('.go')) [kind, markers] = ['go', ['go.mod']];
     else if (jsFile.test(path)) [kind, markers] = ['js', ['package.json']];
-    else if (path.endsWith('.py')) [kind, markers] = ['py', ['pyproject.toml', 'pytest.ini', 'setup.cfg', 'tox.ini']];
+    else if (path.endsWith('.py')) kind = 'py';
     else if (path.endsWith('.rs')) [kind, markers] = ['rs', ['Cargo.toml']];
-    const owner = kind && nearest(root, path, markers);
+    const pyDir = kind === 'py' ? pythonOwner(path, modules) : null;
+    const owner = kind === 'py' ? pyDir !== null && { dir: join(root, pyDir) } : kind && nearest(root, path, markers);
     if (!owner) { unknown.push(path); continue; }
     const key = kind + '\0' + owner.dir;
     if (!groups.has(key)) groups.set(key, { kind, dir: owner.dir, files: [] });
@@ -211,10 +227,15 @@ export function plan(root, paths, { targets = true } = {}) {
       else result.notes.push(`${cwd}: тестовый раннер не найден`);
       if (pkg.scripts?.typecheck && local.some(file => /\.tsx?$|\.vue$|\.svelte$/.test(file))) result.targeted.push({ cwd, command: `${pm} run typecheck` });
     } else if (kind === 'py') {
-      const tests = pythonTests(root, dir, files, tracked);
+      const module = modules.get(cwd);
+      // Respect the declared launcher/interpreter. Don't propose a tool just because the file ends in .py.
+      const runners = (module.declaredChecks ?? module.checks).filter(cmd => /(?:^| )pytest$| -m unittest discover$/.test(cmd));
+      const runner = runners.find(cmd => /(?:^| )pytest$/.test(cmd)) ?? (!runners.length && 'pytest' in module.stacks ? 'pytest' : null);
+      if (!runner) continue; // Only the project/FULL check is known; no evidence for a narrower invocation.
+      const tests = pythonTests(root, cwd, files, tracked, modules);
       result.targeted.push(tests.length
-        ? { cwd, command: `pytest ${tests.map(shellQuote).join(' ')}` }
-        : { cwd, command: 'pytest', reason: 'связанные тесты не найдены по имени' });
+        ? { cwd, command: `${runner} ${tests.map(shellQuote).join(' ')}` }
+        : { cwd, command: runner, reason: 'связанные тесты не найдены по имени' });
     } else if (kind === 'rs') {
       const name = /^\s*\[package\][^[]*?^\s*name\s*=\s*"([^"]+)"/ms.exec(readFileSync(join(dir, 'Cargo.toml'), 'utf8'))?.[1];
       result.targeted.push({ cwd, command: name && /^[\w-]+$/.test(name) ? `cargo test -p ${name}` : 'cargo test' });

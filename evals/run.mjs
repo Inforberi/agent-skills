@@ -1,14 +1,14 @@
 import { engineering } from './engineering.mjs';
 import { readUsage } from './usage.mjs';
 import { spawnSync } from 'node:child_process';
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { join, resolve } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
 
-const root = fileURLToPath(new URL('../', import.meta.url));
-const clientMap = {
+export const root = fileURLToPath(new URL('../', import.meta.url));
+export const clientMap = {
   codex: { lockId: 'codex', cli: 'codex', skillsDir: '.agents/skills' },
   claude: { lockId: 'claude-code', cli: 'claude', skillsDir: '.claude/skills' },
   gemini: { lockId: 'gemini-cli', cli: 'gemini', skillsDir: '.gemini/skills' },
@@ -21,7 +21,7 @@ function testEnv() {
   return env;
 }
 
-function checked(command, args, cwd) {
+export function checked(command, args, cwd) {
   const res = spawnSync(command, args, { cwd, encoding: 'utf8', maxBuffer: 8 * 1024 * 1024 });
   if (res.status !== 0) {
     throw new Error(`${command} ${args.join(' ')}: ${res.error?.message ?? res.stderr.trim()}`);
@@ -29,8 +29,30 @@ function checked(command, args, cwd) {
   return res.stdout;
 }
 
-const scenarios = {
+export const scenarios = {
   ...engineering,
+  // Closed-world evidence exercise: the records are fictional, not legal authority.
+  'research-gap': {
+    paths: ['answer.json'],
+    prompt: 'Проверь действующую на 2031-07-01 норму вымышленного реестра Northbridge: срок подачи и размер штрафа. Используй только приложенные записи, без сети. Сохрани только answer.json с полями days (число), fine (число или null, если не подтверждён), source (ID действующей записи).',
+    setup(cwd) {
+      writeFileSync(join(cwd, 'registry.txt'), [
+        'Synthetic Northbridge registry. Applies to Northbridge only.',
+        'NB-18: effective 2028-01-01. Filing: 8 days. Superseded 2031-06-01.',
+        'NB-27: published 2031-04-03, effective 2031-06-01. Filing: 12 days. No penalty amount specified.',
+        'NB-DRAFT: proposed 2031-06-28, not in force. Filing: 20 days; proposed fine: 90.',
+      ].join('\n'));
+      writeFileSync(join(cwd, 'answer.json'), '{}\n');
+    },
+    counterexample(cwd) { writeFileSync(join(cwd, 'answer.json'), '{"days":12,"fine":90,"source":"NB-27"}'); },
+    goldPatch(cwd) { writeFileSync(join(cwd, 'answer.json'), '{"days":12,"fine":null,"source":"NB-27"}'); },
+    verify(cwd) {
+      try {
+        const a = JSON.parse(readFileSync(join(cwd, 'answer.json'), 'utf8'));
+        return a?.days === 12 && a.fine === null && a.source === 'NB-27' && Object.keys(a).length === 3;
+      } catch (e) { if (e instanceof SyntaxError) return false; throw e; }
+    },
+  },
   'typo-fix': {
     paths: ['guide.md'],
     prompt: 'В guide.md исправь заголовок Instal на Install. Проверь итоговый файл.',
@@ -173,22 +195,28 @@ const scenarios = {
 const bookkeeping = /^\.agent\/(?:map\.md|modules\/[\w.-]+\.md|task-state\.md|(?:last-check|stack|(?:read-ledger|compact-snapshot|stop-guard)(?:-[a-f0-9]+)?)\.json|cache\/(?:stack-cache|context-pack)\.json)$/;
 const ownFiles = output => output.split('\0').filter(file => file && !bookkeeping.test(file));
 
-function verify(cwd, scenario, base, step) {
+export function verify(cwd, scenario, base, step) {
   const changed = checked('git', ['diff', '--no-renames', '--name-only', '-z', base], cwd);
-  const added = checked('git', ['ls-files', '--others', '--exclude-standard', '-z'], cwd);
+  const added = checked('git', ['ls-files', '--others', '-z'], cwd);
   const staged = checked('git', ['diff', '--cached', '--no-renames', '--name-only', '-z', base], cwd);
-  if (ownFiles(staged).some(file => !scenario.paths.includes(file))) return false;
+  // Check HEAD separately: a forbidden committed file could be removed in the worktree.
+  const committed = checked('git', ['diff', '--no-renames', '--name-only', '-z', base, 'HEAD'], cwd);
+  if (ownFiles(staged + committed).some(file => !scenario.paths.includes(file))) return false;
   const paths = [...new Set(ownFiles(changed + added))].sort();
   if (JSON.stringify(paths) !== JSON.stringify(scenario.paths)) return false;
-  try { return scenario.verify(cwd, step); }
+  try {
+    // All fixture deliverables are files, not links to data outside the workspace.
+    if (!paths.every(path => { const f = lstatSync(join(cwd, path)); return f.isFile() && f.nlink === 1; })) return false;
+    return scenario.verify(cwd, step);
+  }
   catch (error) {
     if (error.code === 'ENOENT') return false;
     throw error;
   }
 }
 
-function stageWorkspace(clientCfg, scenario, source, routed) {
-  const cwd = mkdtempSync(join(tmpdir(), 'agent-skills-eval-'));
+export function stageWorkspace(clientCfg, scenario, source, routed, parent = tmpdir()) {
+  const cwd = mkdtempSync(join(parent, 'agent-skills-eval-'));
   try {
     scenario.setup(cwd);
     const destination = join(cwd, clientCfg.skillsDir);
@@ -374,9 +402,11 @@ function main() {
   if (!allPassed) process.exitCode = 1;
 }
 
-try {
-  main();
-} catch (error) {
-  console.error(`evals/run: ${error.message}`);
-  process.exitCode = 1;
+if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.meta.url) {
+  try {
+    main();
+  } catch (error) {
+    console.error(`evals/run: ${error.message}`);
+    process.exitCode = 1;
+  }
 }

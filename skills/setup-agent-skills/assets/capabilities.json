@@ -13,9 +13,17 @@
       "directException": "^(?:переведи|translate)\\s+(?:этот |the |a )?(?:макет|figma(?: design)?|mockup)\\s+[^«»\\x22\\n]{0,40}?(?:в (?:код|html|jsx)|(?:in)?to (?:code|html|jsx))(?![\\p{L}])",
       "workflow": {
         "skill": "deliver-feature",
+        "singleFile": "(?<![\\p{L}\\p{N}_])(?:(?:only (?:edit|change|touch|modify|patch|update)|(?:edit|change|touch|modify|patch|update) only)(?: the)?(?: file)?|(?:измени|меняй|исправь|поправь|правь|обнови) только(?: в)?(?: файле?)?)\\s+",
+        "broadImpact": "(?:schema|data|database) migration|миграци[а-я]* (?:данных|схемы|бд|таблиц)|breaking (?:api|change)|across (?:multiple |several )?(?:modules|packages|services)|cross[- ](?:module|service|package)|нескольк[а-я]* (?:модул|пакет|сервис)|межмодульн|авторизаци|аутентификаци|политик[а-я]* доступа|прав[ао] доступа|authori[sz]ation|authentication|access control|trust boundar",
+        "criticalChanges": [
+          "(?:payment|financial) (?:transaction|processing|capture|settlement)|(?:charge|refund|transfer) (?:the |a )?(?:funds|money|payment|card)|плат[её]жн[а-я]* транзакц|обработ[а-я]* платеж|денежн[а-я]* перевод|списани[а-я]* (?:средств|денег)",
+          "(?:rotate|store|revoke|expose|leak(?:ed|ing)?|redact) (?:the |stored )?(?:secrets?|credentials?|api keys?)|(?:secret|credential|api key)s? (?:rotation|storage|exposure|leak)|(?:ротаци|отзыв|утечк|хранени)[а-я]* (?:уч[её]тных данных|секрет|ключей доступа)",
+          "(?:drop (?:table|column)|truncate table)|(?:удалени[ея]|удали(?:ть)?) (?:таблиц|столбец|колонк)"
+        ],
+        "riskKeys": ["concern:security", "concern:data"],
         "allOf": [
           "конкурентн|параллельн|гонк[аиу]|одновременн|concurren|race condition|parallel",
-          "идемпотент|дедуплик|повтор после|к[эе]широван|блокировк|транзакц|idempoten|deduplic|retry|cach(?:e|ing)|lock(?:ing)?\\b|transaction"
+          "идемпотент|дедуплик|повтор после|к[эе]широван|блокировк|транзакц|idempoten|deduplic|retr(?:y|ies)|cach(?:e|ing)|lock(?:ing)?\\b|transaction"
         ]
       }
     },
@@ -23,7 +31,7 @@
       "id": "research",
       "key": "task:research-evidence",
       "action": "провер|найд|найти|исследу|сверь|изуч|проанализир|сравни|подтверд|оцени|разбери|проконсультиру|review|research|verify|investigate|check|find|source|compare|fact.check|is it legal",
-      "target": "источник|первоисточник|достоверност|доказательств|закон|юридич|правов|юрисдикц|судебн|норматив|договор|законодательств|ссылк. на норм|legislat|jurisdiction|statut|legal|primary sources|evidence|case law|court ruling|claims?\\b|цен[ауые]|стоимост|актуальн[а-я]* предложени|действующ[а-я]* предложени|(?<!\\w)(?:prices?|current offers?|available deals?)(?!\\w)|contract(?!\\w)|лицензи",
+      "target": "источник|первоисточник|достоверност|доказательств|закон|юридич|правов|юрисдикц|судебн|норматив|договор|законодательств|ссылк. на норм|legislat|jurisdiction|statut|legal|primary sources|evidence|case law|court ruling|claims?\\b|цен[ауые]|стоимост|актуальн[а-я]* предложени|действующ[а-я]* предложени|(?<!\\w)(?:prices?|current offers?|available deals?)(?!\\w)|contract(?!\\w)|лицензи|норм[а-я]* (?:[а-яё-]+ ){0,2}(?:реестр|кодекс|закона|регламент)|размер административного штрафа",
       "phrases": "фактчек|фактчекни|fact.check|какие законы|какой закон|законно ли|правомерно ли|is it legal"
     },
     {
