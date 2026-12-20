@@ -1,0 +1,28 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {mkdtempSync,readFileSync,rmSync} from 'node:fs';
+import {join} from 'node:path';
+import {tmpdir} from 'node:os';
+import {spawnSync} from 'node:child_process';
+const script=new URL('./observe-command.py',import.meta.url);
+test('observer bounds output, preserves failure, and logs measurements without raw content',t=>{
+  const dir=mkdtempSync(join(tmpdir(),'observe-command-'));
+  t.after(()=>rmSync(dir,{recursive:true,force:true}));
+  const log=join(dir,'events.jsonl');
+  const run=(...args)=>spawnSync('python3',[script.pathname,'--log',log,...args],{cwd:dir,encoding:'utf8'});
+  assert.equal(run('start').status,0);
+  assert.notEqual(run('start').status,0);
+  assert.equal(run('run','read','--','python3','-c','print("PRIVATE_PROBE_NOT_LOGGED")').stdout.trim(),'PRIVATE_PROBE_NOT_LOGGED');
+  const fail=run('run','check','--','python3','-c','import sys; print("x"*20000);sys.exit(7)');
+  assert.equal(fail.status,7);
+  assert.match(fail.stdout,/output truncated/);
+  assert.equal(run('finish').status,0);
+  assert.notEqual(run('run','read','--','python3','-c','print(1)').status,0);
+  const raw=readFileSync(log,'utf8');
+  assert.ok(!raw.includes('PRIVATE_PROBE_NOT_LOGGED'));
+  const r=JSON.parse(run('report').stdout);
+  assert.equal(r.finished,true);
+  assert.equal(r.commands,2);
+  assert.equal(r.truncated_commands,1);
+  assert.ok(r.returned_tokens_estimate>r.read_search_tokens_estimate);
+});

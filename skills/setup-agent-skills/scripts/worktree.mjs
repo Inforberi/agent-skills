@@ -2,12 +2,12 @@
 // Agent state in .agent/ is excluded so bookkeeping never invalidates a check.
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { closeSync, openSync, readSync, readlinkSync, lstatSync, mkdirSync, readFileSync, realpathSync, renameSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { closeSync, constants, fstatSync, openSync, readSync, readlinkSync, lstatSync, mkdirSync, realpathSync, renameSync, writeFileSync } from 'node:fs';
+import { basename, join } from 'node:path';
 
 const options = { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 20_000, maxBuffer: 32 * 1024 * 1024 };
 const exclude = [ 'last-check.json', 'stack.json', 'read-ledger*.json', 'stop-guard*.json', 'cache/stack-cache.json', 'cache/context-pack.json', 'compact-snapshot*.json',
-  'task-state.md', 'map.md', 'modules/**' ].map(pattern => ':(exclude,glob).agent/' + pattern);
+  'task-state.md', 'task-checkpoint-*.json', 'task-binding-*.json', 'cache/project-map.json', 'map.md', 'modules/**' ].map(pattern => ':(exclude,glob).agent/' + pattern);
 const docs = /\.(?:md|markdown|rst|adoc)$/i;
 
 function git(root, args) {
@@ -34,7 +34,8 @@ export function changedPaths(root) {
 }
 
 export function isDocsOnly(paths) {
-  return paths.every(path => !/(^|\/)(?:AGENTS\.md|SKILL\.md|CLAUDE\.md|GEMINI\.md|fixtures?|templates?|content|prompts?|testdata)(\/|$)/i.test(path)
+  // Skill companions are runtime inputs even when authored as Markdown.
+  return paths.every(path => !/(?:^|\/)skills\/[^/]+\//i.test(path) && !/(^|\/)(?:AGENTS\.md|SKILL\.md|CLAUDE\.md|GEMINI\.md|fixtures?|templates?|content|prompts?|testdata)(\/|$)/i.test(path)
     && (docs.test(path) || /^(?:docs\/.*|README|LICENSE|CHANGELOG)\.txt$/i.test(path)));
 }
 
@@ -74,10 +75,24 @@ export function writeAgentJson(root, name, data) {
   renameSync(tmp, join(dir, name));
 }
 
-export function readAgentJson(root, name) {
+export function readAgentJson(root, name, maxBytes = 1024 * 1024) {
+  let fd;
   try {
-    return JSON.parse(readFileSync(join(root, '.agent', name), 'utf8'));
-  } catch {
-    return null;
-  }
+    const dir = join(root, '.agent');
+    if (!name || basename(name) !== name || !lstatSync(dir).isDirectory()) return null;
+    const file = join(dir,name);
+    if (!lstatSync(file).isFile()) return null;
+    fd = openSync(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+    const stat = fstatSync(fd);
+    if (!stat.isFile() || stat.size > maxBytes) return null;
+    const buffer = Buffer.alloc(stat.size);
+    let offset = 0;
+    while (offset < stat.size) {
+      const got = readSync(fd,buffer,offset,stat.size-offset,null);
+      if (!got) return null;
+      offset += got;
+    }
+    return JSON.parse(buffer.toString('utf8'));
+  } catch { return null; }
+  finally { if (fd !== undefined) closeSync(fd); }
 }

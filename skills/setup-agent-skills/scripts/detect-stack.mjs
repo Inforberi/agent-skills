@@ -1,41 +1,27 @@
+import { nodeKey, nodeTechnologies, technologyKeys } from './stack-keys.mjs';
 import { hashFile } from './worktree.mjs';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { accessSync, constants, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmdirSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
+import { accessSync, closeSync, constants, existsSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readSync, readdirSync, renameSync, rmdirSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { delimiter, join, posix, relative, resolve, sep } from 'node:path';
 import { parseArgs } from 'node:util';
 
 const ignored = /(^|\/)(?:\.[^/]+|node_modules|vendor|dist|build|target|coverage|__pycache__|fixtures|__fixtures__)(\/|$)/;
+const kubeManifest = /(?:^|\/)(?:k8s|kube|kubernetes|manifests)\/.*\.ya?ml$/;
+const otherCI = /^(?:Jenkinsfile|azure-pipelines\.ya?ml|bitbucket-pipelines\.ya?ml|\.travis\.ya?ml|\.circleci\/config\.ya?ml|\.buildkite\/pipeline\.ya?ml)$/;
 const source = /\.(?:go|[cm]?[jt]sx?|py|rs|java|kt|swift|rb|c|cc|cpp|h|hpp|zig|scala|lua|dart|cs|php|exs?|sql|css|scss|html|svelte|vue)$/i;
 const jsSource = /\.(?:[cm]?[jt]sx?|svelte|vue)$/i;
 const ui = /\.(?:[jt]sx|css|scss|html|svelte|vue)$/i;
 const data = /(?:\.(?:sql|prisma)$|(?:^|\/)(?:migrations|prisma)\/|(?:^|\/)sqlc\.ya?ml$)/i;
-const security = /(?:^|[\W_])(?:auth(?:entication|orization)?|tokens?|sessions?|permissions?|csrf|jwt)(?=$|[\W_])|(?:auth|verify|validate)(?:Token|Session|Permission)/i;
+// A bare token may be a credential; keep that signal except in identified
+// parser/lexer sources. Strong credential signals still apply in those files.
+const syntaxPath = /(?:^|[/.\_-])(?:tokeni[sz]er|lexer|parser|scanner)s?(?=$|[/.\_-])/i;
+const bareToken = /(?:^|[\W_])tokens?(?=$|[\W_])/i;
+const security = /(?:^|[\W_])(?:auth(?:entication|orization)?|sessions?|permissions?|csrf|jwt|bearer|passwords?|credentials?|oauth2?|(?:auth|verify|validate|access|refresh|csrf|bearer|revoke|rotate|issue|sign|reset|session|api|secret|id)[ _-]?tokens?|(?:auth|verify|validate)[ _-]?(?:session|permission))(?=$|[\W_])/i;
+const securitySignal = (text, syntax) => security.test(text.replace(/([a-z0-9])([A-Z])/g, '$1_$2'))
+  || (!syntax && bareToken.test(text));
 const concurrency = /\b(?:go\s+(?:func\b|\w+(?:\.\w+)*\s*\()|sync\.\w+|errgroup\.|async\b|await\b|(?:std::)?thread::|threading\.)/;
 const compose = /^(?:docker-)?compose(?:[.-][\w-]+)?\.ya?ml$/;
-const categories = {
-  framework: ['nextjs', 'sveltekit', 'svelte', 'react', 'react-native', 'nuxt', 'flutter', 'vue', 'fastapi', 'django', 'flask', 'angular', 'nestjs', 'express', 'strapi'],
-  db: ['postgresql', 'mysql', 'sqlite', 'mongodb', 'redis'],
-  orm: ['prisma', 'drizzle', 'typeorm', 'gorm', 'sqlalchemy'],
-  ui: ['tailwind', 'shadcn', 'radix', 'tokens'],
-  graphics: ['threejs', 'react-three-fiber', 'canvas', 'webgl'],
-  test: ['vitest', 'jest', 'playwright', 'cypress', 'pytest'],
-  infra: ['docker', 'kubernetes', 'terraform', 'nginx', 'traefik', 'pm2'],
-  ci: ['github-actions', 'gitlab-ci'],
-  tool: ['cmake', 'figma', 'openpencil'],
-};
-const technologyKeys = new Map(Object.entries(categories).flatMap(([category, names]) =>
-  names.map(name => [name, category + ':' + name])));
-const nodeTechnologies = {
-  typescript: 'typescript', next: 'nextjs', '@sveltejs/kit': 'sveltekit', svelte: 'svelte', react: 'react', vue: 'vue', nuxt: 'nuxt', 'react-native': 'react-native',
-  '@angular/core': 'angular', '@nestjs/core': 'nestjs', express: 'express', '@strapi/strapi': 'strapi',
-  pg: 'postgresql', postgres: 'postgresql', '@neondatabase/serverless': 'postgresql', mysql: 'mysql', mysql2: 'mysql',
-  'better-sqlite3': 'sqlite', sqlite3: 'sqlite', mongodb: 'mongodb', mongoose: 'mongodb', redis: 'redis', ioredis: 'redis',
-  prisma: 'prisma', '@prisma/client': 'prisma', 'drizzle-orm': 'drizzle', typeorm: 'typeorm',
-  tailwindcss: 'tailwind', 'radix-ui': 'radix', three: 'threejs', '@react-three/fiber': 'react-three-fiber',
-  canvas: 'canvas', 'skia-canvas': 'canvas', regl: 'webgl', gl: 'webgl',
-  vitest: 'vitest', jest: 'jest', '@playwright/test': 'playwright', playwright: 'playwright', cypress: 'cypress', pm2: 'pm2',
-};
 const languageMarkers = new Map([
   ['Package.swift', 'swift'], ['Gemfile', 'ruby'], ['build.zig', 'zig'], ['build.sbt', 'scala'],
   ['CMakeLists.txt', 'cmake'], ['pubspec.yaml', 'dart'],
@@ -44,8 +30,12 @@ const extraMarkers = /(?:^|\/)(?:components\.json|(?:Dockerfile|Containerfile)(?
 const checkCommand = /^(?:(?:make|just|task|composer) [\w:-]+|(?:npm|pnpm|yarn|bun) run [\w:-]+|go (?:test|vet) \.\/\.\.\.|cargo (?:check|test|clippy)|(?:uv run |python(?:3)? -m )?pytest|python(?:3)? -m unittest discover|(?:dotnet|mix|swift|sbt|mvn|gradle|dart|flutter) test|zig build test)$/;
 
 function isCheck(command) {
+  // Recognize only simple, declared build invocations. Shell/YAML control flow remains opaque.
+  if (/^(?:mvn|\.\/mvnw)(?: -(?:B|q|ntp))* (?:test|verify)$/.test(command)
+      || /^(?:gradle|\.\/gradlew)(?: --(?:no-daemon|offline))* (?::?[\w:-]+:)?(?:test|check|build)$/.test(command)
+      || /^(?:ctest --preset|cmake --build --preset) [\w.-]+$/.test(command)) return true;
   if (!checkCommand.test(command)) return false;
-  const target = command.match(/^(?:make|just|task|composer|\w+ run) (.+)$/)?.[1];
+  const target = command.match(/^(?:make|just|task|composer|(?:npm|pnpm|yarn|bun) run) (.+)$/)?.[1];
   return !target || /(?:^|[:-])(?:check|test|typecheck|lint|vet|verify|build|ci)(?:$|[:-])/.test(target);
 }
 
@@ -56,7 +46,7 @@ function git(args, cwd = process.cwd()) {
 
 function walk(directory, prefix = '') {
   return readdirSync(directory, { withFileTypes: true })
-    .filter(entry => !ignored.test(entry.name) || ['.github', '.justfile', '.gitlab-ci.yml', '.gitlab-ci.yaml', '.mcp.json'].includes(entry.name))
+    .filter(entry => !ignored.test(entry.name) || ['.github', '.pytest.ini', '.circleci', '.buildkite', '.travis.yml', '.travis.yaml', '.justfile', '.gitlab-ci.yml', '.gitlab-ci.yaml', '.mcp.json'].includes(entry.name))
     .flatMap(entry => {
       const path = prefix + entry.name;
       if (entry.isDirectory()) return walk(join(directory, entry.name), path + '/');
@@ -72,6 +62,29 @@ function read(root, path) {
     if (error.code === 'ENOENT') return '';
     throw error;
   }
+}
+
+// Recognize exported Designer / EDT headers, not every file named Configuration.xml.
+// Configuration exports can be large: sample only their opening bytes, never resolve XML entities.
+const onecName = /(?:^|\/)Configuration\.(?:xml|mdo)$/;
+const bslFile = /\.bsl$/i;
+const manifestDir = file => /(?:^|\/)Configuration\/Configuration\.mdo$/.test(file)
+  ? posix.dirname(posix.dirname(file)) : posix.dirname(file);
+function onecManifest(root, file) {
+  const path = resolve(root, file);
+  let fd;
+  try {
+    if (!lstatSync(path).isFile()) return false;
+    fd = openSync(path, 'r');
+    const buf = Buffer.alloc(8192);
+    const header = buf.toString('utf8', 0, readSync(fd, buf, 0, buf.length, 0))
+      .replace(/^\s*(?:<\?xml\s[^?]*\?>\s*)?/, '');
+    if (file.endsWith('.mdo')) return /^<mdclass:Configuration\b[^>]*\sxmlns:mdclass=(["'])http:\/\/g5\.1c\.ru\/v8\/dt\/metadata\/mdclass\1(?:\s|\/?>)/.test(header);
+    return /^<MetaDataObject\b[^>]*\sxmlns=(["'])http:\/\/v8\.1c\.ru\/8\.3\/MDClasses\1[^>]*>\s*<Configuration(?:\s|>)/.test(header);
+  } catch (error) {
+    if (error.code === 'ENOENT') return false;
+    throw error;
+  } finally { if (fd !== undefined) closeSync(fd); }
 }
 
 function packageJson(contents) {
@@ -93,13 +106,6 @@ function dependencyManifest(file, text) {
   } catch {
     return null;
   }
-}
-
-function nodeKey(specifier) {
-  const dependency = specifier.split('/').slice(0, specifier.startsWith('@') ? 2 : 1).join('/');
-  if (!Object.hasOwn(nodeTechnologies, dependency)) return null;
-  const technology = nodeTechnologies[dependency];
-  return technologyKeys.get(technology) ?? 'lang:' + technology;
 }
 
 function importedPackages(line) {
@@ -145,18 +151,28 @@ function inspect(file, path, text, files, readText) {
   const checks = [];
   const layers = [];
   const installed = {};
+  let unresolvedCI = false;
+  const manual = [], workspaceChecks = [];
   const version = (pattern) => text.match(pattern)?.[1] ?? null;
 
   if (marker === 'pubspec.yaml' && /^\s*flutter\s*:/m.test(text)) stacks.flutter = null;
+  if (onecName.test(marker)) stacks['1c'] = null; // Only validated configuration headers reach inspect().
   if (marker === 'go.mod') stacks.go = version(/^go\s+(\S+)/m);
   if (languageMarkers.has(marker)) stacks[languageMarkers.get(marker)] = null;
   if (marker === 'Cargo.toml') stacks.rust = version(/^rust-version\s*=\s*"([^"]+)"/m);
   if (marker === 'pyproject.toml') {
+    if (/^\s*\[tool\.pytest(?:\.|\])/m.test(text)) stacks.pytest = null;
     stacks.python = version(/^\s*requires-python\s*=\s*["']([^"']+)/m);
     if (/["']fastapi(?=[\s"'\[=<>!~;])|^\s*fastapi\s*=/im.test(text)) stacks.fastapi = null;
     for (const name of ['django', 'flask', 'sqlalchemy', 'pytest', 'redis', 'pymongo']) {
       if (new RegExp(`["']${name}(?=[\\s"'\\[=<>!~;])|^\\s*${name}\\s*=`, 'im').test(text)) stacks[name === 'pymongo' ? 'mongodb' : name] = null;
     }
+  }
+  if (marker === 'pytest.ini' || marker === '.pytest.ini') { stacks.python = null; stacks.pytest = null; }
+  if (marker === 'setup.cfg' || marker === 'tox.ini') {
+    stacks.python = null;
+    const section = marker === 'setup.cfg' ? /^\s*\[tool:pytest\]\s*$/m : /^\s*\[pytest\]\s*$/m;
+    if (section.test(text)) stacks.pytest = null;
   }
   if (/^requirements(?:-[\w-]+)?\.txt$/i.test(marker)) {
     stacks.python ??= null;
@@ -194,7 +210,7 @@ function inspect(file, path, text, files, readText) {
         .find(([lock]) => files.has(posix.join(directory, lock)))?.[1];
       if (directory === '.') break;
     }
-    for (const name of ['check', 'test', 'lint', 'typecheck', 'build']) {
+    for (const name of ['check', 'test', 'lint', 'typecheck', 'build', 'verify']) {
       if (typeof pkg.scripts?.[name] === 'string') checks.push(`${manager ?? 'npm'} run ${name}`);
     }
   }
@@ -228,25 +244,37 @@ function inspect(file, path, text, files, readText) {
     }
   }
   if (marker === 'AGENTS.md') {
-    for (const match of text.matchAll(/`([^`\n]+)`/g)) {
-      if (isCheck(match[1])) checks.push(match[1]);
+    for (const [index, line] of text.split('\n').entries()) for (const match of line.matchAll(/`([^`]+)`/g)) {
+      if (isCheck(match[1])) {
+        checks.push(match[1]);
+        if (path === '.' && /(?:workspace verification|workspace check|проверка всего (?:workspace|проекта|репозитория)):\s*$/i.test(line.slice(0, match.index)))
+          workspaceChecks.push(match[1]);
+      }
+      else if (/^\S+\s+\S/.test(match[1]) && /(?:^|[ /_.:-])(?:tests?|verify|checks?|lint|build)(?:$|[ /_.:-])/i.test(match[1]))
+        manual.push({ file, line: index + 1, command: match[1] });
     }
   }
   if (/^(?:GNUmakefile|[Mm]akefile|\.?[Jj]ustfile|Taskfile\.ya?ml)$/.test(marker)) {
     const runner = marker.startsWith('Taskfile') ? 'task' : /justfile$/i.test(marker) ? 'just' : 'make';
-    for (const name of ['check', 'test', 'lint', 'typecheck', 'build']) {
+    for (const name of ['check', 'test', 'lint', 'typecheck', 'build', 'verify']) {
       const pattern = runner === 'task' ? `^ +${name}:\\s*(?:$|[#\\[{])` : `^${name}:(?!=)`;
       if (new RegExp(pattern, 'm').test(text)) checks.push(`${runner} ${name}`);
     }
   }
-  if (file.startsWith('.github/workflows/') && !/\bworking-directory\s*:/.test(text)) {
-    for (const line of text.matchAll(/^[ \t]*(?:-[ \t]*)?run:[ \t]*([^\n]+)$/gm)) {
+  if (file.startsWith('.github/workflows/')) {
+    // Without a YAML interpreter we cannot safely recover cwd, expressions, multi-line or reusable jobs.
+    const scoped = /\bworking-directory\s*:/.test(text);
+    unresolvedCI = scoped || /^\s*(?:matrix|container|services):/m.test(text) || /^\s*(?:-\s*)?uses:\s*(?!actions\/(?:checkout|setup-[\w-]+|cache)@)\S/m.test(text);
+    if (!scoped) for (const line of text.matchAll(/^[ \t]*(?:-[ \t]*)?run:[ \t]*([^\n]+)$/gm)) {
       const command = line[1].trim().replace(/^(["'])(.*)\1$/, '$2');
       if (isCheck(command)) checks.push(command);
+      else if (!/^(?:npm ci|pnpm install|yarn install|bun install)(?: --(?:frozen-lockfile|immutable))?$/.test(command)) unresolvedCI = true;
     }
+    if (!checks.length) unresolvedCI = true;
   }
+  if (/^\.gitlab-ci\.ya?ml$/.test(marker) || otherCI.test(file)) unresolvedCI = true;
   const priority = marker === 'AGENTS.md' ? 0 : marker === 'package.json' ? 2 : file.startsWith('.github/') ? 4 : 1;
-  return { stacks, installed, checks, layers, priority };
+  return { stacks, installed, checks, layers, priority, unresolvedCI, manual, workspaceChecks };
 }
 
 function writeJsonFile(directory, filename, data) {
@@ -290,26 +318,24 @@ function parsePorcelainZ(raw) {
   return dirty;
 }
 
-function computeFingerprint(root, repository, scopes, files, knownMarker, checkTools) {
+function computeFingerprint(root, repository, scopes, files, knownMarker, checkTools, onecManifests) {
   const hash = createHash('sha256');
-  hash.update(JSON.stringify({ version: 2, scopes, checkTools: Boolean(checkTools) }));
+  hash.update(JSON.stringify({ version: 6, scopes, checkTools: Boolean(checkTools) }));
   if (repository) {
     try {
       hash.update(git(['rev-parse', '--verify', 'HEAD'], root));
     } catch {
       hash.update('no-head');
     }
-    const dirty = parsePorcelainZ(git(['status', '--porcelain', '-z'], root));
-    const dirtyPaths = [...new Set(dirty.map(entry => entry.path))];
-    if (dirtyPaths.length) {
-      try {
-        hash.update(git(['ls-files', '--stage', '-z', '--', ...dirtyPaths.map(file => `:(literal)${file}`)], root));
-      } catch {
-        hash.update('no-stage');
-      }
+    const dirty = parsePorcelainZ(git(['status', '--porcelain', '--untracked-files=all', '-z'], root));
+    if (dirty.some(entry => ![' ', '?'].includes(entry.status[0]))) {
+      hash.update(git(['diff', '--cached', '--raw', '--no-abbrev', '--no-renames', '-z', '--', '.', ':(exclude).agent'], root));
     }
     for (const entry of dirty) {
-      hash.update(`${entry.status}:${entry.path}:${entry.origPath ?? ''}\0`);
+      hash.update(JSON.stringify([entry.status, entry.path, entry.origPath]));
+      // Marker contents are hashed below. Assets irrelevant to line-level risk scanning need only their names.
+      if (!files.has(entry.path) || !source.test(entry.path) || knownMarker(entry.path)) continue;
+      if (scopes.length && !scopes.some(scope => inScope(entry.path, scope))) continue;
       try {
         const abs = resolve(root, entry.path);
         if (lstatSync(abs).isFile()) hashFile(hash, abs);
@@ -320,7 +346,8 @@ function computeFingerprint(root, repository, scopes, files, knownMarker, checkT
   }
   for (const file of [...files].sort()) {
     hash.update(file + '\0');
-    if (knownMarker(file)) {
+    if (onecManifests.has(file)) hash.update('onec-configuration\0'); // Only marker presence affects the snapshot.
+    else if (knownMarker(file) || kubeManifest.test(file)) {
       try {
         const abs = resolve(root, file);
         if (lstatSync(abs).isFile()) hashFile(hash, abs);
@@ -379,14 +406,17 @@ function main() {
 
   const untracked = repository ? git(['ls-files', '-z', '--others', '--exclude-standard'], root).split('\0').filter(Boolean) : [];
   const tracked = repository ? git(['ls-files', '-z', '--cached'], root).split('\0').filter(Boolean) : walk(root);
-  const included = file => !ignored.test(file) || file.startsWith('.github/workflows/')
-    || /(?:^|\/)\.(?:justfile|gitlab-ci\.ya?ml|mcp\.json)$/.test(file)
+  const included = file => otherCI.test(file) || !ignored.test(file) || file.startsWith('.github/workflows/')
+    || /(?:^|\/)\.(?:justfile|pytest\.ini|gitlab-ci\.ya?ml|mcp\.json)$/.test(file)
     || scopes.some(scope => /(?:^|\/)(?:fixtures|__fixtures__)(?:\/|$)/.test(scope) && inScope(file, scope));
   const files = new Set([...tracked, ...untracked].filter(included));
-  const marker = /(?:^|\/)(?:AGENTS\.md|go\.mod|Cargo\.toml|pyproject\.toml|requirements(?:-[\w-]+)?\.txt|pom\.xml|build\.gradle(?:\.kts)?|[^/]+\.csproj|composer\.json|mix\.exs|package\.json|GNUmakefile|[Mm]akefile|\.?[Jj]ustfile|Taskfile\.ya?ml|schema\.prisma|sqlc\.ya?ml|tailwind\.config\.[\w]+|tokens\.css|(?:docker-)?compose(?:[.-][\w-]+)?\.ya?ml)$/;
-  const isKnownMarker = file => languageMarkers.has(posix.basename(file)) || marker.test(file) || extraMarkers.test(file) || /^\.github\/workflows\/[^/]+\.ya?ml$/.test(file) || /(?:^|\/)[^/]+\.tf$/i.test(file);
+  const marker = /(?:^|\/)(?:AGENTS\.md|go\.mod|Cargo\.toml|\.?pytest\.ini|setup\.cfg|tox\.ini|pyproject\.toml|requirements(?:-[\w-]+)?\.txt|pom\.xml|build\.gradle(?:\.kts)?|[^/]+\.csproj|composer\.json|mix\.exs|package\.json|GNUmakefile|[Mm]akefile|\.?[Jj]ustfile|Taskfile\.ya?ml|schema\.prisma|sqlc\.ya?ml|tailwind\.config\.[\w]+|tokens\.css|(?:docker-)?compose(?:[.-][\w-]+)?\.ya?ml)$/;
+  const onecManifests = new Set([...files].filter(file => onecName.test(file)
+    && (!scopes.length || scopes.some(scope => inScope(file, scope) || inScope(scope, manifestDir(file))))
+    && onecManifest(root, file)));
+  const isKnownMarker = file => onecManifests.has(file) || otherCI.test(file) || languageMarkers.has(posix.basename(file)) || marker.test(file) || extraMarkers.test(file) || /^\.github\/workflows\/[^/]+\.ya?ml$/.test(file) || /(?:^|\/)[^/]+\.tf$/i.test(file);
   const scopeKey = JSON.stringify({ scopes, checkTools: Boolean(values['check-tools']) });
-  const cacheKey = values['checks-only'] ? null : computeFingerprint(root, repository, scopes, files, isKnownMarker, values['check-tools']);
+  const cacheKey = values['checks-only'] ? null : computeFingerprint(root, repository, scopes, files, isKnownMarker, values['check-tools'], onecManifests);
   const cachedResult = cacheKey && readStackCache(root, scopeKey, cacheKey);
   if (cachedResult) {
     if (values.write) writeSnapshot(root, cachedResult);
@@ -404,18 +434,21 @@ function main() {
   const touches = file => !scopes.length || scopes.some(scope => inScope(file, scope));
   for (const file of [...files].sort()) {
     const known = isKnownMarker(file);
-    if (!known && !/(?:^|\/)(?:k8s|kube|kubernetes|manifests)\/.*\.ya?ml$/.test(file)) continue;
-    const path = file.startsWith('.github/workflows/') ? '.' : posix.dirname(file);
+    if (!known && !kubeManifest.test(file)) continue;
+    const path = file.startsWith('.github/workflows/') || otherCI.test(file) ? '.' : manifestDir(file);
     if (scopes.length && !scopes.some(scope => inScope(path, scope) || inScope(scope, path))) continue;
-    const text = read(root, file);
-    if (!text) continue;
-    const { stacks, installed, checks, layers, priority } = inspect(file, path, text, files, name => read(root, name));
+    const text = onecManifests.has(file) ? '' : read(root, file);
+    if (!text && !onecManifests.has(file) && (!/^(?:\.pytest\.ini|pytest\.ini)$/.test(posix.basename(file)) || !existsSync(join(root, file)))) continue;
+    const { stacks, installed, checks, layers, priority, unresolvedCI, manual, workspaceChecks } = inspect(file, path, text, files, name => read(root, name));
     if (!known && !Object.keys(stacks).length) continue;
     const previous = modules.get(path) ?? { path, stacks: {}, checks: [], layers: [], markers: [] };
     Object.assign(previous.stacks, Object.fromEntries(Object.entries(stacks).filter(([name, version]) => version || !(name in previous.stacks))));
     if (Object.keys(installed).length) Object.assign(previous.installed ??= {}, installed);
     previous.checks.push(...checks.map(command => ({ command, priority })));
     previous.layers = [...new Set([...previous.layers, ...layers])];
+    if (workspaceChecks.length) (previous.workspaceChecks ??= []).push(...workspaceChecks);
+    if (manual.length) (previous.manualChecks ??= []).push(...manual);
+    if (unresolvedCI) (previous.unresolvedCI ??= []).push(file);
     previous.markers.push(file);
     modules.set(path, previous);
   }
@@ -423,7 +456,8 @@ function main() {
   const defaults = { flutter: 'flutter test', go: 'go test ./...', rust: 'cargo test', python: 'python -m unittest discover', dotnet: 'dotnet test', elixir: 'mix test', swift: 'swift test' };
   for (const module of modules.values()) {
     if (!module.checks.some(check => check.priority < 3)) {
-      const standard = Object.keys(module.stacks).map(stack => defaults[stack]).filter(Boolean);
+      const standard = Object.keys(module.stacks).map(stack => stack === 'python' && 'pytest' in module.stacks ? 'pytest' : defaults[stack]).filter(Boolean);
+      if (standard.includes('python -m unittest discover') && !module.checks.length) module.inferredPythonRunner = true;
       module.checks.push(...standard.map(command => ({ command, priority: 3 })));
     }
     const declared = module.checks.filter(item => [0, 4].includes(item.priority));
@@ -440,21 +474,26 @@ function main() {
   const dependencyChanges = [];
   const inspectPath = file => {
     changedPaths.add(file);
+    if (bslFile.test(file) || onecManifests.has(file)) changedKeys.add('lang:1c');
     if (ui.test(file)) concerns.add('ui');
     if (data.test(file)) concerns.add('data');
     if (!source.test(file)) return null;
     if (/\.(?:css|scss|html)$/.test(file)) return 'markup';
-    if (security.test(file)) concerns.add('security');
-    return jsSource.test(file) ? 'js' : 'source';
+    const syntax = syntaxPath.test(file);
+    if (securitySignal(file, syntax)) concerns.add('security');
+    return (syntax ? 'syntax-' : '') + (jsSource.test(file) ? 'js' : 'source');
   };
   const inspectLines = (lines, kind) => {
     for (const line of lines) {
       if (!concerns.has('data') && /\b(?:SELECT|INSERT INTO|UPDATE\s+\w+\s+SET|ALTER TABLE|DELETE FROM)\b/.test(line)) concerns.add('data');
-      if (!concerns.has('security') && kind !== 'markup' && security.test(line.replace(/--(?:space|color)-[\w-]+/g, ''))) concerns.add('security');
+      if (!concerns.has('security') && kind !== 'markup') {
+        const content = line.replace(/--(?:space|color)-[\w-]+/g, '');
+        if (securitySignal(content, kind.startsWith('syntax-'))) concerns.add('security');
+      }
       if (!concerns.has('concurrency') && concurrency.test(line)) concerns.add('concurrency');
       if (/\bgetContext\s*\(\s*['"]2d['"]/.test(line)) changedKeys.add('graphics:canvas');
       if (/\bgetContext\s*\(\s*['"](?:webgl2?|experimental-webgl)['"]/.test(line)) changedKeys.add('graphics:webgl');
-      if (kind !== 'js') continue;
+      if (!kind.endsWith('js')) continue;
       for (const name of importedPackages(line)) {
         const key = nodeKey(name);
         if (key) changedKeys.add(key);
@@ -514,6 +553,7 @@ function main() {
   const layers = new Set([...modules.values()].flatMap(module => module.layers));
   for (const file of files) {
     if (!touches(file)) continue;
+    if (bslFile.test(file)) stacks.add('1c'); // A loose BSL source identifies its language, not a platform release or a check.
     if (ui.test(file)) layers.add('ui');
     if (data.test(file)) layers.add('data');
   }
@@ -526,7 +566,7 @@ function main() {
   const appCount = moduleList.filter(module => Object.keys(module.stacks).some(stack => !/^(?:ci|infra|tool):/.test(technologyKeys.get(stack) ?? ''))).length;
   const result = { modules: moduleList, layers: [...layers].sort(), concerns: [...concerns].sort(), keys: [...keys].sort(),
     context: { scope: scopes, changedPaths: [...changedPaths].sort(), changedKeys: [...changedKeys].sort(), dependencyChanges,
-      manifestsChanged: [...changedPaths].some(file => languageMarkers.has(posix.basename(file)) || /(?:^|\/)(?:package\.json|go\.mod|Cargo\.toml|pyproject\.toml|pom\.xml|build\.gradle(?:\.kts)?|[^/]+\.csproj|composer\.json|mix\.exs|[^/]+-lock\.(?:json|yaml)|Cargo\.lock|uv\.lock|yarn\.lock)$/.test(file)),
+      manifestsChanged: [...changedPaths].some(file => onecManifests.has(file) || languageMarkers.has(posix.basename(file)) || /(?:^|\/)(?:package\.json|go\.mod|Cargo\.toml|pyproject\.toml|pom\.xml|build\.gradle(?:\.kts)?|[^/]+\.csproj|composer\.json|mix\.exs|[^/]+-lock\.(?:json|yaml)|Cargo\.lock|uv\.lock|yarn\.lock)$/.test(file)),
       architecture: appCount > 1 ? 'multi-module' : moduleList.length ? 'single-module' : 'unknown',
     },
   };

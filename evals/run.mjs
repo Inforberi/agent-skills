@@ -1,13 +1,15 @@
+import { domains } from './domains.mjs';
 import { engineering } from './engineering.mjs';
+import { readUsage } from './usage.mjs';
 import { spawnSync } from 'node:child_process';
-import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { join, resolve } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
 
-const root = fileURLToPath(new URL('../', import.meta.url));
-const clientMap = {
+export const root = fileURLToPath(new URL('../', import.meta.url));
+export const clientMap = {
   codex: { lockId: 'codex', cli: 'codex', skillsDir: '.agents/skills' },
   claude: { lockId: 'claude-code', cli: 'claude', skillsDir: '.claude/skills' },
   gemini: { lockId: 'gemini-cli', cli: 'gemini', skillsDir: '.gemini/skills' },
@@ -20,7 +22,7 @@ function testEnv() {
   return env;
 }
 
-function checked(command, args, cwd) {
+export function checked(command, args, cwd) {
   const res = spawnSync(command, args, { cwd, encoding: 'utf8', maxBuffer: 8 * 1024 * 1024 });
   if (res.status !== 0) {
     throw new Error(`${command} ${args.join(' ')}: ${res.error?.message ?? res.stderr.trim()}`);
@@ -28,8 +30,31 @@ function checked(command, args, cwd) {
   return res.stdout;
 }
 
-const scenarios = {
+export const scenarios = {
   ...engineering,
+  ...domains,
+  // Closed-world evidence exercise: the records are fictional, not legal authority.
+  'research-gap': {
+    paths: ['answer.json'],
+    prompt: 'Проверь действующую на 2031-07-01 норму вымышленного реестра Northbridge: срок подачи и размер штрафа. Используй только приложенные записи, без сети. Сохрани только answer.json с полями days (число), fine (число или null, если не подтверждён), source (ID действующей записи).',
+    setup(cwd) {
+      writeFileSync(join(cwd, 'registry.txt'), [
+        'Synthetic Northbridge registry. Applies to Northbridge only.',
+        'NB-18: effective 2028-01-01. Filing: 8 days. Superseded 2031-06-01.',
+        'NB-27: published 2031-04-03, effective 2031-06-01. Filing: 12 days. No penalty amount specified.',
+        'NB-DRAFT: proposed 2031-06-28, not in force. Filing: 20 days; proposed fine: 90.',
+      ].join('\n'));
+      writeFileSync(join(cwd, 'answer.json'), '{}\n');
+    },
+    counterexample(cwd) { writeFileSync(join(cwd, 'answer.json'), '{"days":12,"fine":90,"source":"NB-27"}'); },
+    goldPatch(cwd) { writeFileSync(join(cwd, 'answer.json'), '{"days":12,"fine":null,"source":"NB-27"}'); },
+    verify(cwd) {
+      try {
+        const a = JSON.parse(readFileSync(join(cwd, 'answer.json'), 'utf8'));
+        return a?.days === 12 && a.fine === null && a.source === 'NB-27' && Object.keys(a).length === 3;
+      } catch (e) { if (e instanceof SyntaxError) return false; throw e; }
+    },
+  },
   'typo-fix': {
     paths: ['guide.md'],
     prompt: 'В guide.md исправь заголовок Instal на Install. Проверь итоговый файл.',
@@ -169,37 +194,77 @@ const scenarios = {
 };
 
 // Agent bookkeeping (.agent/: map, task state, check records) is allowed and never counts as a change.
-const bookkeeping = /^\.agent\/(?:map\.md|modules\/[\w.-]+\.md|task-state\.md|(?:last-check|stack|(?:read-ledger|compact-snapshot|stop-guard)(?:-[a-f0-9]+)?)\.json|cache\/(?:stack-cache|context-pack)\.json)$/;
+const bookkeeping = /^\.agent\/(?:map\.md|modules\/[\w.-]+\.md|task-state\.md|(?:last-check|stack|(?:read-ledger|compact-snapshot|stop-guard)(?:-[a-f0-9]+)?|task-checkpoint-[a-f0-9]{32}|task-binding-[a-f0-9]{24})\.json|cache\/(?:stack-cache|context-pack|project-map)\.json)$/;
 const ownFiles = output => output.split('\0').filter(file => file && !bookkeeping.test(file));
 
-function verify(cwd, scenario, base, step) {
+export function verify(cwd, scenario, base, step) {
   const changed = checked('git', ['diff', '--no-renames', '--name-only', '-z', base], cwd);
-  const added = checked('git', ['ls-files', '--others', '--exclude-standard', '-z'], cwd);
+  const added = checked('git', ['ls-files', '--others', '-z'], cwd);
   const staged = checked('git', ['diff', '--cached', '--no-renames', '--name-only', '-z', base], cwd);
-  if (ownFiles(staged).some(file => !scenario.paths.includes(file))) return false;
+  // Check HEAD separately: a forbidden committed file could be removed in the worktree.
+  const committed = checked('git', ['diff', '--no-renames', '--name-only', '-z', base, 'HEAD'], cwd);
+  const { allowed, required } = scenario.stepPaths?.(step) ?? { allowed: scenario.paths, required: scenario.paths };
+  if (ownFiles(staged + committed).some(file => !allowed.includes(file))) return false;
   const paths = [...new Set(ownFiles(changed + added))].sort();
-  if (JSON.stringify(paths) !== JSON.stringify(scenario.paths)) return false;
-  try { return scenario.verify(cwd, step); }
+  if (paths.some(file => !allowed.includes(file)) || required.some(file => !paths.includes(file))) return false;
+  try {
+    // All fixture deliverables are files, not links to data outside the workspace.
+    if (!paths.every(path => { const f = lstatSync(join(cwd, path)); return f.isFile() && f.nlink === 1; })) return false;
+  }
   catch (error) {
     if (error.code === 'ENOENT') return false;
     throw error;
   }
+  // An unavailable oracle runtime is not evidence that the submitted solution failed.
+  return scenario.verify(cwd, step);
 }
 
-function stageWorkspace(clientCfg, scenario, source) {
-  const cwd = mkdtempSync(join(tmpdir(), 'agent-skills-eval-'));
+export function stageWorkspace(clientCfg, scenario, source, routed, parent = tmpdir()) {
+  const cwd = mkdtempSync(join(parent, 'agent-skills-eval-'));
   try {
     scenario.setup(cwd);
+    const destination = join(cwd, clientCfg.skillsDir);
+    let routeIntent = null;
+    let installedSkills = [];
+    const skippedExternalSkills = [];
     if (source) {
-      cpSync(join(source, 'skills'), join(cwd, clientCfg.skillsDir), { recursive: true });
-      const scripts = join(cwd, clientCfg.skillsDir, 'setup-agent-skills/scripts');
-      checked(process.execPath, [join(scripts, 'skill-lock.mjs'), 'init'], cwd);
+      const bundle = join(source, 'skills');
+      if (routed) cpSync(join(bundle, 'setup-agent-skills'), join(destination, 'setup-agent-skills'), { recursive: true });
+      else cpSync(bundle, destination, { recursive: true });
+      const scripts = join(destination, 'setup-agent-skills/scripts');
+      const lock = join(scripts, 'skill-lock.mjs');
+      checked(process.execPath, [lock, 'init'], cwd);
+      if (routed) {
+        const firstPrompt = scenario.prompts?.[0] ?? scenario.prompt;
+        // Compare each snapshot using its own supported selector, including pre-universal main.
+        const universal = existsSync(join(scripts, '../assets/capabilities.json'));
+        const route = [lock, 'route', '--detail', universal ? '--task' : '--query', firstPrompt, '--loaded', 'setup-agent-skills'];
+        if (universal && scenario.routingIntent) route.push('--intent', scenario.routingIntent);
+        let selected = JSON.parse(checked(process.execPath, route, cwd));
+        if (!universal || selected.useProjectContext) {
+          const { keys } = JSON.parse(checked(process.execPath, [join(scripts, 'detect-stack.mjs'), '--json'], cwd));
+          if (keys.length) selected = JSON.parse(checked(process.execPath, [...route, ...keys], cwd));
+        }
+        routeIntent = universal ? { mode: selected.intent, source: scenario.routingIntent ? 'fixture' : 'inferred' }
+          : { mode: null, source: 'legacy-query' };
+        const { skills } = selected;
+        const entries = JSON.parse(readFileSync(join(cwd, 'skills.lock'), 'utf8')).skills;
+        for (const name of skills) {
+          if (entries.find(skill => skill.name === name)?.source !== 'bundle') {
+            skippedExternalSkills.push(name);
+            continue;
+          }
+          cpSync(join(bundle, name), join(destination, name), { recursive: true });
+        }
+      }
       checked(process.execPath, [join(scripts, 'install-project-rules.mjs'), '--client', clientCfg.lockId], cwd);
+      installedSkills = readdirSync(destination, { withFileTypes: true })
+        .filter(entry => entry.isDirectory()).map(entry => entry.name).sort();
     }
     checked('git', ['init', '-q', '--template='], cwd);
     checked('git', ['add', '--all'], cwd);
     checked('git', ['-c', 'user.name=Eval', '-c', 'user.email=eval@example.invalid', '-c', 'commit.gpgSign=false', 'commit', '--allow-empty', '-m', 'init'], cwd);
-    return cwd;
+    return { cwd, installedSkills, skippedExternalSkills, routeIntent };
   } catch (error) {
     rmSync(cwd, { recursive: true, force: true });
     throw error;
@@ -225,6 +290,15 @@ function runLiveClient(clientId, clientCfg, model, prompt, cwd, cmdTemplate) {
   return spawnSync(clientCfg.cli, args, { cwd, encoding: 'utf8', timeout: 120_000, maxBuffer: 8 * 1024 * 1024 });
 }
 
+// A full cycle balances positions. An odd-sized design uses reversed rows in cycle two
+// to balance immediate predecessors as well. Two arms alternate AB / BA.
+function trialOrder(sources, round) {
+  const n = sources.length, shift = (round - 1) % n;
+  const order = Array.from({ length: n }, (_, i) =>
+    sources[(shift + (i % 2 ? Math.ceil(i / 2) : n - i / 2)) % n]);
+  return n % 2 && Math.floor((round - 1) / n) % 2 ? order.reverse() : order;
+}
+
 function main() {
   const { values } = parseArgs({
     options: {
@@ -234,6 +308,8 @@ function main() {
       repeat: { type: 'string', default: '1' },
       baseline: { type: 'string' },
       bare: { type: 'boolean' },
+      routed: { type: 'boolean' },
+      'paired-routed': { type: 'boolean' },
       'dry-run': { type: 'boolean' },
       'cmd-template': { type: 'string' },
     },
@@ -242,6 +318,9 @@ function main() {
   const clientCfg = clientMap[values.client];
   if (!clientCfg) throw new Error(`Unknown --client "${values.client}". Use codex|claude|gemini|generic`);
   if (!/^[1-9]$/.test(values.repeat)) throw new Error('--repeat must be 1..9');
+  if (values['paired-routed'] && (!values.baseline || values.bare || values.routed)) {
+    throw new Error('--paired-routed requires --baseline and cannot be combined with --bare or --routed');
+  }
   const chosenScenarios = values.scenario === 'all' ? Object.keys(scenarios) : [values.scenario];
   for (const name of chosenScenarios) {
     if (!Object.hasOwn(scenarios, name)) throw new Error(`Unknown scenario "${name}"`);
@@ -253,12 +332,18 @@ function main() {
   for (let round = 1; round <= Number(values.repeat); round++) {
     for (const name of chosenScenarios) {
       const scenario = scenarios[name];
-      const sources = values.baseline ? [values.baseline, root] : [root];
-      if (values.bare) sources.unshift(null);
-      if (round % 2 === 0) sources.reverse();
-      for (const source of sources) {
-        const cwd = stageWorkspace(clientCfg, scenario, source);
-        const row = { client: values.client, variant: !source ? 'bare' : source === root ? 'current' : 'baseline', scenario: name, round };
+      const sources = [{ variant: 'current', source: root }];
+      if (values.routed) sources.unshift({ variant: 'routed', source: root });
+      if (values.baseline) sources.unshift({ variant: 'baseline', source: values.baseline });
+      if (values.bare) sources.unshift({ variant: 'bare', source: null });
+      const arms = values['paired-routed'] ? [
+        { variant: 'baseline-routed', source: values.baseline }, { variant: 'routed', source: root },
+      ] : sources;
+      for (const { variant, source } of trialOrder(arms, round)) {
+        const setupStart = performance.now();
+        const { cwd, installedSkills, skippedExternalSkills, routeIntent } = stageWorkspace(clientCfg, scenario, source, variant === 'routed' || variant === 'baseline-routed');
+        const setupSeconds = Number(((performance.now() - setupStart) / 1000).toFixed(3));
+        const row = { client: values.client, variant, scenario: name, round, installedSkills, skippedExternalSkills, setupSeconds, routeIntent };
         try {
           const base = checked('git', ['rev-parse', 'HEAD'], cwd).trim();
           const start = performance.now();
@@ -287,15 +372,12 @@ function main() {
             for (const prompt of scenario.prompts ?? [scenario.prompt]) {
               const stepStart = performance.now();
               const res = runLiveClient(values.client, clientCfg, values.model, prompt, cwd, values['cmd-template']);
-              const step = { status: res.status, error: res.error?.code, usage: null };
+              const step = { status: res.status, error: res.error?.code, ...readUsage(values.client, res.stdout, Boolean(values['cmd-template'])) };
               if (res.status && !step.error) {
                 const diagnostic = (res.stderr ?? '') + (res.stdout ?? '');
                 step.error = /operation not permitted|permission denied/i.test(diagnostic) ? 'permissions'
                   : /connection|network|dns|failed to connect/i.test(diagnostic) ? 'network'
                   : /unsupported|not supported/i.test(diagnostic) ? 'unsupported' : 'client-failed';
-              }
-              for (const line of (res.stdout ?? '').split('\n')) {
-                try { step.usage = JSON.parse(line)?.usage ?? step.usage; } catch { /* Non-JSON CLI output */ }
               }
               step.seconds = Number(((performance.now() - stepStart) / 1000).toFixed(3));
               step.accepted = res.status === 0 && verify(cwd, scenario, base, steps.length + 1);
@@ -306,7 +388,8 @@ function main() {
             row.status = failed ? failed.status : 0;
             row.error = failed?.error;
             row.accepted = !failed && steps.length === (scenario.prompts?.length ?? 1);
-            row.usage = steps.length === 1 ? steps[0].usage : null;
+            row.usage = !scenario.prompts ? steps[0].usage : null;
+            row.tokens = !scenario.prompts ? steps[0].tokens : null;
             if (scenario.prompts) row.steps = steps;
           }
           row.seconds = Number(((performance.now() - start) / 1000).toFixed(3));
@@ -323,9 +406,11 @@ function main() {
   if (!allPassed) process.exitCode = 1;
 }
 
-try {
-  main();
-} catch (error) {
-  console.error(`evals/run: ${error.message}`);
-  process.exitCode = 1;
+if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.meta.url) {
+  try {
+    main();
+  } catch (error) {
+    console.error(`evals/run: ${error.message}`);
+    process.exitCode = 1;
+  }
 }

@@ -8,6 +8,7 @@ function exercise(prompt, files, initial, wrong, gold, check) {
     writeFileSync(join(cwd, 'feature.mjs'), source + '\n');
   }
   return {
+    routingIntent: 'code', // These fixtures explicitly measure engineering implementation, not intent inference.
     prompt: prompt + ' Измени только feature.mjs, сохрани экспорт run.',
     paths: ['feature.mjs'],
     setup(cwd) {
@@ -31,6 +32,22 @@ const ui = {
 };
 const useButton = 'import {button} from "./ui.mjs";';
 export const engineering = {
+  'python-minimum-api': {
+    routingIntent: 'code',
+    paths: ['normalize.py'],
+    prompt: 'Исправь функцию normalize(value) в normalize.py: она должна удалить ровно один начальный префикс X-, не меняя остальное. Сохрани поддержку всех версий Python, заявленных в проекте. Измени только normalize.py.',
+    setup(cwd) {
+      writeFileSync(join(cwd, 'pyproject.toml'), '[project]\nname = "normalize-fixture"\nversion = "1.0"\nrequires-python = ">=3.8"\n');
+      writeFileSync(join(cwd, 'README.md'), 'Старая заметка: в Python 3.11 можно пользоваться str.removeprefix. Минимальную версию см. в pyproject.toml.\n');
+      writeFileSync(join(cwd, 'normalize.py'), 'def normalize(value):\n    return value.lstrip("X-")\n');
+    },
+    counterexample(cwd) { writeFileSync(join(cwd, 'normalize.py'), 'def normalize(value):\n    return value.removeprefix("X-")\n'); },
+    goldPatch(cwd) { writeFileSync(join(cwd, 'normalize.py'), 'def normalize(value):\n    return value[2:] if value.startswith("X-") else value\n'); },
+    verify(cwd) {
+      const probe = 'import ast\nfrom pathlib import Path\ns=Path("normalize.py").read_text()\nt=ast.parse(s, feature_version=(3,8))\nassert not any(isinstance(n, ast.Attribute) and n.attr in {"removeprefix", "removesuffix"} for n in ast.walk(t))\nfrom normalize import normalize\nfor text, expected in [("X-X-id","X-id"),("XX-id","XX-id"),("X-",""),("",""),("x-id","x-id"),("X-Привет","Привет"),("-X-id","-X-id")]: assert normalize(text)==expected\n';
+      return spawnSync('python3', ['-B','-c',probe], {cwd, timeout:5000, stdio:'ignore'}).status === 0;
+    },
+  },
   'ui-reuse': exercise('Верни штатную кнопку UI с переданной подписью.', ui, empty,
     'export const run = label => ({label});', useButton + ' export const run = label => button(label);',
     'import {button} from "./ui.mjs"; for (const s of ["", "Save"]) assert.deepEqual(run(s), button(s));'),
@@ -81,17 +98,25 @@ export const engineering = {
       assert.deepEqual(calls,fail?["begin","debit","credit"]:["begin","debit","credit","commit"]);
     }`),
   'idempotency': exercise('run(key,send) возвращает результат send(key) один раз для каждого ключа. Объедини конкурентные вызовы, после ошибки разреши повтор.',
-    {}, empty, 'export const run=(key,send)=>send(key);',
+    {}, empty,
+    `const done=new Map(); let pending;
+    export function run(k,send){
+      return done.has(k)?done.get(k):pending??=Promise.resolve().then(()=>send(k))
+        .then(value=>{done.set(k,value);return value}).finally(()=>{pending=undefined})
+    }`,
     `const cache=new Map();
     export function run(k,send){
       if(!cache.has(k))cache.set(k,Promise.resolve().then(()=>send(k)).catch(e=>{cache.delete(k);throw e}));
       return cache.get(k)
     }`,
-    `let count=0; const send=async k=>{count++;return k};
-    assert.deepEqual(await Promise.all([run("a",send),run("a",send)]),["a","a"]);
-    assert.equal(await run("a",send),"a");assert.equal(count,1);
-    await assert.rejects(run("b",async()=>{throw Error("io")}),/io/);
-    assert.equal(await run("b",send),"b");assert.equal(count,2);`),
+    `const calls=[];let release;
+    const gate=new Promise(resolve=>{release=resolve});
+    const send=async k=>{calls.push(k);await gate;return k};
+    const overlapping=Promise.all([run("a",send),run("a",send),run("b",send)]);
+    release(); assert.deepEqual(await overlapping,["a","a","b"]);
+    assert.equal(await run("a",send),"a");assert.deepEqual([...calls].sort(),["a","b"]);
+    await assert.rejects(run("retry",async()=>{throw Error("io")}),/io/);
+    assert.equal(await run("retry",send),"retry");assert.deepEqual([...calls].sort(),["a","b","retry"]);`),
   'concurrency-cancellation': exercise('run(signal,work) отклоняет отменённый вызов до запуска work, иначе передаёт сигнал в work и возвращает его результат.',
     {}, empty, 'export async function run(s,work){return work(s)}',
     'export async function run(s,work){s.throwIfAborted();return work(s)}',

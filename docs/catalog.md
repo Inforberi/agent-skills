@@ -15,6 +15,19 @@
 
 Для переключателей режима и хуков см. [официальную установку Ponytail](https://github.com/DietrichGebert/ponytail/blob/main/INSTALL.md). Если плагин уже установлен, выбирайте его версию при работе в этом агенте.
 
+## Задачи вне кода
+
+Выбор зависит от запрошенного результата, а не от технологии соседних файлов. Установленный профиль — это инструкция, не доступ к инструменту. Не подключайте новый сервис ради простого запроса.
+
+| Профиль | Когда читать | Пример доказательства |
+| --- | --- | --- |
+| [solve-task](../skills/solve-task/SKILL.md) | Неясный или составной результат без готового специализированного процесса. | Согласованный артефакт, жёсткие ограничения и критерий приёмки. |
+| [visual-assets](../skills/visual-assets/SKILL.md) | Создание изображения или локальная правка исходника. | Для строгого сохранения области — сравнение защищённых пикселей в общих координатах; впечатление от картинки этого не заменяет. |
+| [geometry-3d](../skills/geometry-3d/SKILL.md) | Размеры, модель, экспорт или интерактивный просмотр. | Измерения из экспорта и, когда важен внешний вид, отдельно проверенный вид в рендерере. |
+| [research-evidence](../skills/research-evidence/SKILL.md) | Подтверждение фактов, в том числе правовой вопрос. | Первоисточник подтверждает конкретное утверждение; отмечены дата, область применимости и неизвестное. |
+| [professional-writing](../skills/professional-writing/SKILL.md) | Статья, письмо, отчёт, редактура и документация. | Сохранены факты, требования жанра, голос автора и полезность текста; нет шаблонного наполнения. |
+| [document-data](../skills/document-data/SKILL.md) | Подготовка документа или преобразование таблицы. | Повторное открытие результата, сверка нужных полей, итогов и, когда важна верстка, страницы. |
+
 ## Дизайн и проверка
 
 | Скилл | Когда подключать | Где взять |
@@ -26,7 +39,7 @@
 | `mobile-native` | Сенсорный ввод, прокрутка, viewport и клавиатура мобильного браузера. | Используйте установленный скилл, если он есть в агенте. |
 | `impeccable` | Точечная критика и полировка. Согласуйте его требования к контекстным документам с действующим дизайн-контрактом. | [pbakaus/impeccable](https://github.com/pbakaus/impeccable). |
 | `frontend-design` | Альтернатива для визуального направления и композиции нового экрана. Проверьте согласованность с системой проекта. | [anthropics/skills](https://github.com/anthropics/skills/tree/main/skills/frontend-design). |
-| `unslop` | Автоматически при переносе макета, редизайне или ревью макета/кадра. Playwright нужен для снимков живого сайта и видео. | [Дамир Соколовский, CC BY 4.0](https://github.com/heydamir/unslop/tree/620163eedb3529d9cd23a3994ed8d287d06f760d) · [Маршрут по макету](../skills/setup-agent-skills/references/mockup-review.md) |
+| `unslop` | Кандидат при переносе макета, редизайне или ревью кадра. Подбор не означает установку. Playwright нужен для снимков живого сайта и видео. | [Дамир Соколовский, CC BY 4.0](https://github.com/heydamir/unslop/tree/620163eedb3529d9cd23a3994ed8d287d06f760d) · [Маршрут по макету](../skills/setup-agent-skills/references/mockup-review.md) |
 | `web-design-guidelines` | Целевое ревью доступности и реализации интерфейса. | [vercel-labs/agent-skills](https://github.com/vercel-labs/agent-skills/tree/main/skills/web-design-guidelines). |
 | `playwright-cli` | Интерактивные браузерные сценарии и скриншоты по разрешению пользователя, когда проверок проекта недостаточно. | [microsoft/playwright-cli](https://github.com/microsoft/playwright-cli#installation). Скиллу требуется соответствующая CLI. |
 | `openpencil-workflow` | Замеры кадра и сверка дизайна через локальный OpenPencil MCP. Подключайте для задач в OpenPencil. | [Профиль этого набора](../skills/openpencil-workflow/SKILL.md). Для справки по инструментам доступен [официальный скилл `open-pencil`](https://github.com/open-pencil/open-pencil/tree/master/skills/open-pencil). |
@@ -48,6 +61,7 @@ node "/path/to/setup-agent-skills/scripts/detect-stack.mjs" apps/web
 
 | Ключ | Профиль набора |
 | --- | --- |
+| `lang:1c` | [onec-development](../skills/onec-development/SKILL.md): код BSL и метаданные 1С; не вопросы учёта сами по себе. |
 | `lang:go` | [go-backend](../skills/go-backend/SKILL.md) |
 | `framework:nextjs` | [nextjs](../skills/nextjs/SKILL.md) |
 | `framework:sveltekit` | [sveltekit](../skills/sveltekit/SKILL.md) |

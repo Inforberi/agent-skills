@@ -1,8 +1,9 @@
-import { requestedRange, mergeRanges, missingRanges } from './read-ranges.mjs';
+import { requestedRange, mergeRanges, missingRanges, shellRead } from './read-ranges.mjs';
+import { recoverTask, sessionKey } from './task-state.mjs';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmdirSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
-import { basename, isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { existsSync, lstatSync, readFileSync, realpathSync, statSync, unlinkSync } from 'node:fs';
+import { isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { changedPaths, fingerprint, isDocsOnly, readAgentJson, writeAgentJson } from './worktree.mjs';
 
@@ -45,19 +46,6 @@ function stateName(name, input) {
   return name + key + '.json';
 }
 
-function writeJsonAtomic(dir, filename, data) {
-  mkdirSync(dir, { recursive: true });
-  const draft = mkdtempSync(join(dir, '.hook-'));
-  const tmp = join(draft, filename);
-  try {
-    writeFileSync(tmp, JSON.stringify(data, null, 2) + '\n', 'utf8');
-    renameSync(tmp, join(dir, filename));
-  } finally {
-    try { unlinkSync(tmp); } catch (error) { if (error.code !== 'ENOENT') throw error; }
-    rmdirSync(draft);
-  }
-}
-
 function captureGitSnapshot(root) {
   const branchRes = spawnSync('git', ['branch', '--show-current'], { ...commandOptions, cwd: root });
   const branch = branchRes.status === 0 ? branchRes.stdout.trim() : '';
@@ -69,102 +57,21 @@ function captureGitSnapshot(root) {
         .filter(line => line && !/^[A-Z? ]{2}\s+\.agent(?:\/|$)/.test(line))
         .slice(0, 20)
     : [];
-  return { branch, dirtyFiles };
+  return { branch, dirtyFiles, available: branchRes.status === 0 && statusRes.status === 0 };
 }
 
-function readActiveTaskState(root, currentBranch) {
-  const stateFile = join(root, '.agent', 'task-state.md');
-  if (!existsSync(stateFile)) return null;
-  let stat;
-  try {
-    stat = lstatSync(stateFile);
-  } catch {
-    return null;
-  }
-  if (!stat.isFile()) return null;
-  const raw = readFileSync(stateFile, 'utf8');
-  if (/^STATUS:\s*done\b/im.test(raw)) {
-    try { unlinkSync(stateFile); } catch (error) { if (error.code !== 'ENOENT') throw error; }
-    return null;
-  }
-  const branchMatch = /^BRANCH:\s*(\S+)/im.exec(raw);
-  if (branchMatch && currentBranch && branchMatch[1] !== currentBranch) {
-    return null;
-  }
-  const trimmed = raw.trim().split(/\r?\n/).slice(0, 25).join('\n').slice(0, 1200);
-  return trimmed || null;
-}
+const manualTaskHint = 'Нет привязки задачи. При явном продолжении: task-state.mjs load --task KEY.';
 
 function formatRecoverySummary(snapshot, taskState) {
   const parts = [];
-  if (snapshot.branch) parts.push(`Ветка: ${snapshot.branch}`);
-  if (snapshot.dirtyFiles.length) parts.push(`Изменения в рабочей копии:\n${snapshot.dirtyFiles.join('\n')}`);
-  if (taskState) parts.push(`Состояние задачи (.agent/task-state.md):\n${taskState}`);
+  if (taskState) parts.push(`Состояние задачи:\n${taskState}`);
+  if (snapshot.historical) parts.push('Исторический снимок: текущее состояние Git неизвестно.');
+  if (snapshot.branch) parts.push(`Ветка: ${snapshot.branch.slice(0, 160)}`);
+  if (snapshot.dirtyFiles.length) {
+    const dirty = snapshot.dirtyFiles.join('\n');
+    parts.push('Изменения в рабочей копии:\n' + (dirty.length > 540 ? dirty.slice(0, 539) + '…' : dirty));
+  }
   return parts.join('\n');
-}
-
-// Recognise plain single-file reads (cat, sed -n A,Bp, head, nl -ba | sed -n) and nothing that could expand or chain.
-function shellRead(command) {
-  if (Array.isArray(command)) {
-    command = command.length === 3 && /^(?:ba|z)?sh$/.test(basename(String(command[0]))) && /^-l?c$/.test(command[1])
-      ? command[2] : command.join(' ');
-  }
-  if (typeof command !== 'string' || command.length > 500) return null;
-  const numbered = /^\s*nl -ba ([\w./@+-]+) \| sed -n '?(\d+),(\d+)p'?\s*$/.exec(command);
-  if (numbered) {
-    const [start, end] = [Number(numbered[2]), Number(numbered[3])];
-    if (numbered[1].startsWith('-') || start < 1 || end < start) return null;
-    return { path: numbered[1], range: { start_line: start, end_line: end }, numbered: true };
-  }
-  const words = [];
-  let word = '';
-  let quoted = false;
-  let quote = null;
-  for (const ch of command.trim()) {
-    if (quote) {
-      if (ch === quote) quote = null;
-      else if (quote === '"' && /[$`\\]/.test(ch)) return null;
-      else word += ch;
-      continue;
-    }
-    if (ch === "'" || ch === '"') {
-      quote = ch;
-      quoted = true;
-      continue;
-    }
-    if (/\s/.test(ch)) {
-      if (word || quoted) words.push(word);
-      word = '';
-      quoted = false;
-      continue;
-    }
-    if (/[|&;<>`$(){}*?\\[\]~!#]/.test(ch)) return null;
-    word += ch;
-  }
-  if (quote) return null;
-  if (word || quoted) words.push(word);
-  const [tool, ...rest] = words;
-  let path;
-  let range = null;
-  if (tool === 'cat' && rest.length === 1) {
-    path = rest[0];
-  } else if (tool === 'sed' && rest.length === 3 && rest[0] === '-n') {
-    const match = /^(\d+)(?:,(\d+))?p$/.exec(rest[1]);
-    if (!match) return null;
-    path = rest[2];
-    range = { start_line: Number(match[1]), end_line: Number(match[2] ?? match[1]) };
-  } else if (tool === 'head') {
-    let count = 10;
-    if (rest.length === 1) path = rest[0];
-    else if (rest.length === 2 && /^-\d+$/.test(rest[0])) [count, path] = [Number(rest[0].slice(1)), rest[1]];
-    else if (rest.length === 3 && rest[0] === '-n' && /^\d+$/.test(rest[1])) [count, path] = [Number(rest[1]), rest[2]];
-    else return null;
-    range = { start_line: 1, end_line: count };
-  } else {
-    return null;
-  }
-  if (!path || path.startsWith('-') || (range && (range.start_line < 1 || range.end_line < range.start_line))) return null;
-  return { path, range };
 }
 
 function readTarget(input) {
@@ -219,6 +126,41 @@ function stopGate(root, input) {
   }));
 }
 
+// Keep full-file coverage while unchanged, plus a bounded tail of exact line fingerprints for edits elsewhere.
+// Across all files: at most 32 × (192 line digests + 48 ranges); no source text or command output.
+const maxFiles = 32, maxLines = 192, maxRanges = 48;
+const lineHash = text => createHash('sha256').update(text).digest('hex');
+function coverage(entry, sha256, source) {
+  const proofs = (entry?.proofs ?? []).slice(-maxLines).filter(([n,digest]) => Number.isSafeInteger(n) && n >= 1 && n <= source.length &&
+    (entry.sha256 === sha256 || lineHash(source[n-1]) === digest));
+  let ranges = [];
+  if (entry?.sha256 === sha256) {
+    if (Array.isArray(entry.ranges) && entry.ranges.length <= maxRanges) {
+      for (const [a,b] of entry.ranges) {
+        if (Number.isSafeInteger(a) && Number.isSafeInteger(b) && a > 0 && b >= a && b <= source.length) ranges = mergeRanges(ranges,[a,b]);
+      }
+    }
+  } else {
+    for (const [n] of [...proofs].sort((a,b) => a[0]-b[0])) {
+      const last = ranges.at(-1);
+      if (last && last[1] + 1 === n) last[1] = n;
+      else ranges.push([n,n]);
+    }
+  }
+  return { ranges, proofs };
+}
+function recordRead(ledger, rel, source, sha256, prior, [start,end]) {
+  const proofs = new Map(prior.proofs);
+  for (let n = Math.max(start, end - maxLines + 1); n <= end; n++) {
+    proofs.delete(n);
+    proofs.set(n, lineHash(source[n-1]));
+  }
+  const ranges = mergeRanges(prior.ranges, [start,end]).slice(-maxRanges);
+  const files = ledger.files.filter(([path]) => path !== rel).slice(1-maxFiles);
+  files.push([rel,{sha256,ranges,proofs:[...proofs].slice(-maxLines)}]);
+  return {...ledger,files};
+}
+
 function handleRead(root, cwd, input) {
   const target = readTarget(input);
   if (!target) return;
@@ -237,24 +179,26 @@ function handleRead(root, cwd, input) {
   if (source.at(-1) === '') source.pop();
   const lineCount = source.length;
   const range = requestedRange(target.range);
-  const file = join(root, '.agent', stateName('read-ledger', input));
-  let ledger = { version: 2, files: {} };
-  if (existsSync(file)) {
-    try {
-      const parsed = JSON.parse(readFileSync(file, 'utf8'));
-      if (parsed?.version === 2 && parsed.files && typeof parsed.files === 'object') ledger = parsed;
-    } catch {
-      ledger = { version: 2, files: {} };
-    }
+  const name = stateName('read-ledger', input);
+  const scoped = Boolean(sessionKey(input));
+  const epochID = input.context_epoch ?? input.contextEpoch;
+  const epoch = epochID == null ? null : lineHash(String(epochID));
+  let ledger = { version: 3, epoch, worktree: lineHash(root), files: [] };
+  if (scoped) {
+    const saved = readAgentJson(root, name);
+    if (saved?.version === 3 && saved.epoch === epoch && saved.worktree === ledger.worktree && Array.isArray(saved.files) && saved.files.length <= maxFiles &&
+        saved.files.every(row => Array.isArray(row) && typeof row[0] === 'string' && row[1] && typeof row[1] === 'object')) ledger = saved;
   }
-
   const normalizedRel = rel.split(sep).join('/');
-  const prev = ledger.files[normalizedRel];
-  const ranges = prev?.sha256 === sha256 && Array.isArray(prev.ranges) ? prev.ranges : [];
+  let prior;
+  try { prior = coverage(ledger.files.find(([path]) => path === normalizedRel)?.[1], sha256, source); }
+  catch { prior = { ranges: [], proofs: [] }; ledger.files = []; }
+  const { ranges } = prior;
   const [start, end] = range ?? [1, lineCount];
   const wanted = [start, Math.min(end, lineCount)];
   if (!wanted.every(Number.isSafeInteger) || start < 1 || start > wanted[1]) return;
   if (action === 'after-read') {
+    if (!scoped) return;
     const result = input.tool_response;
     if (target.shell) {
       const output = shellOutput(result);
@@ -263,8 +207,7 @@ function handleRead(root, cwd, input) {
       if (target.numbered) lines = lines.map(line => line.replace(/^\s*\d+\t/, ''));
       if (findBlock(lines, source.slice(start - 1, wanted[1])) < 0) return;
       if (!missingRanges(ranges, wanted).length) return;
-      ledger.files[normalizedRel] = { sha256, lines: lineCount, ranges: mergeRanges(ranges, wanted) };
-      writeJsonAtomic(join(root, '.agent'), stateName('read-ledger', input), ledger);
+      writeAgentJson(root, name, recordRead(ledger, normalizedRel, source, sha256, prior, wanted));
       return;
     }
     if (!result || input.error || input.is_error || result.error || result.is_error ||
@@ -277,13 +220,12 @@ function handleRead(root, cwd, input) {
     if (first !== start || lines.length > wanted[1] - start + 1) return;
     if (lines.some((line, i) => line !== source[start - 1 + i])) return;
     if (!missingRanges(ranges, [start, start + lines.length - 1]).length) return;
-    ledger.files[normalizedRel] = { sha256, lines: lineCount, ranges: mergeRanges(ranges, [start, start + lines.length - 1]) };
-    writeJsonAtomic(join(root, '.agent'), stateName('read-ledger', input), ledger);
+    writeAgentJson(root, name, recordRead(ledger, normalizedRel, source, sha256, prior, [start, start + lines.length - 1]));
     return;
   }
   const missing = missingRanges(ranges, wanted);
   if (!missing.length) {
-    context(input.hook_event_name, 'Файл не менялся с прошлого чтения. Используй доступные строки.');
+    context(input.hook_event_name, 'Текст диапазона не менялся с прошлого чтения. Используй доступные строки.');
   } else if (missing.length <= 4 && missing.some(([a, b]) => a !== start || b !== wanted[1])) {
     context(input.hook_event_name, 'Ещё не читались строки ' + missing.map(r => r.join('-')).join(', '));
   } else if (!range && lineCount > 300) {
@@ -304,6 +246,8 @@ function main() {
   if (expectedPhase === 'after' && !(action === 'after-read' ? readTarget(input) : editTools.has(input.tool_name))) return;
 
   const root = projectDir(input.cwd ?? process.cwd());
+  const stateDir = lstatSync(join(root, '.agent'), { throwIfNoEntry:false });
+  if (stateDir && !stateDir.isDirectory()) { if (action === 'stop') console.log('{}'); return; }
   const scope = ['session', 'before-read', 'after-read', 'pre-compact', 'post-compact', 'stop'].includes(action) ? args[0] : args[1];
   const cwd = realpathSync(resolve(root, scope ?? '.'));
   const scoped = relative(root, cwd);
@@ -312,17 +256,17 @@ function main() {
   if (action === 'session') {
     try { unlinkSync(join(root, '.agent', stateName('read-ledger', input))); } catch (error) { if (error.code !== 'ENOENT') throw error; }
     const snapshot = captureGitSnapshot(root);
-    const taskState = readActiveTaskState(root, snapshot.branch);
+    const taskState = input.source === 'compact' || input.task_id || input.taskId ? recoverTask(root, input, snapshot.branch) : null;
     const detector = fileURLToPath(new URL('./detect-stack.mjs', import.meta.url));
     const result = spawnSync(process.execPath, [detector, '--write', cwd], { ...commandOptions, cwd: root });
-    if (result.status !== 0) throw new Error(result.error?.message ?? result.stderr.trim());
-    let summary = result.stdout.trimEnd().slice(0, 1200);
-    if (input.source === 'compact') {
-      const recovery = formatRecoverySummary(snapshot, taskState);
-      if (recovery) summary += `\nВосстановление после сжатия:\n${recovery}`;
-    } else {
+    const compact = input.source === 'compact';
+    const recovery = compact || taskState ? formatRecoverySummary(snapshot, taskState) : '';
+    if (result.status !== 0 && !recovery) throw new Error(result.error?.message ?? result.stderr.trim());
+    const stack = result.status === 0 ? result.stdout.trimEnd().slice(0, 1200) : 'Сводка стека недоступна.';
+    if (!compact) {
       try { unlinkSync(join(root, '.agent', stateName('compact-snapshot', input))); } catch (error) { if (error.code !== 'ENOENT') throw error; }
     }
+    const summary = recovery || compact ? [recovery, !taskState && manualTaskHint, stack].filter(Boolean).join('\n') : stack;
     context(input.hook_event_name, summary.slice(0, 2400));
     return;
   }
@@ -335,33 +279,30 @@ function main() {
   if (action === 'pre-compact') {
     try { unlinkSync(join(root, '.agent', stateName('read-ledger', input))); } catch (error) { if (error.code !== 'ENOENT') throw error; }
     const snapshot = captureGitSnapshot(root);
-    const taskState = readActiveTaskState(root, snapshot.branch);
-    writeJsonAtomic(join(root, '.agent'), stateName('compact-snapshot', input), snapshot);
+    const taskState = recoverTask(root, input, snapshot.branch);
+    writeAgentJson(root, stateName('compact-snapshot', input), snapshot);
     const recovery = formatRecoverySummary(snapshot, taskState);
     const header = taskState
-      ? 'Журнал чтений сброшен перед сжатием контекста. Сохранено состояние из .agent/task-state.md и снимок git.'
+      ? 'Журнал чтений сброшен перед сжатием контекста. Доступны привязанный checkpoint и снимок git.'
       : 'Журнал чтений сброшен перед сжатием контекста; сохранён автоматический снимок рабочей копии.';
-    context(input.hook_event_name, recovery ? `${header}\n${recovery}` : header);
+    context(input.hook_event_name, [header, recovery, !taskState && manualTaskHint].filter(Boolean).join('\n'));
     return;
   }
 
   if (action === 'post-compact') {
+    try { unlinkSync(join(root, '.agent', stateName('read-ledger', input))); } catch (error) { if (error.code !== 'ENOENT') throw error; }
     let snapshot = captureGitSnapshot(root);
-    if (!snapshot.branch && !snapshot.dirtyFiles.length && existsSync(join(root, '.agent', stateName('compact-snapshot', input)))) {
-      try {
-        const saved = JSON.parse(readFileSync(join(root, '.agent', stateName('compact-snapshot', input)), 'utf8'));
-        if (saved && Array.isArray(saved.dirtyFiles)) snapshot = saved;
-      } catch {
-        // ignore corrupt snapshot
-      }
+    const currentBranch = snapshot.branch;
+    if (!snapshot.available && sessionKey(input)) {
+      const saved = readAgentJson(root, stateName('compact-snapshot', input), 32768);
+      if (saved?.available && typeof saved.branch === 'string' && Array.isArray(saved.dirtyFiles) &&
+          saved.dirtyFiles.every(path => typeof path === 'string')) snapshot = { ...saved, historical:true };
     }
-    const taskState = readActiveTaskState(root, snapshot.branch);
+    const taskState = recoverTask(root, input, currentBranch);
     const recovery = formatRecoverySummary(snapshot, taskState);
     context(
       input.hook_event_name,
-      recovery
-        ? `Восстановление после сжатия контекста:\n${recovery}`
-        : 'Восстановление после сжатия контекста: рабочая копия чиста, допустимо повторное чтение нужных диапазонов.'
+      ['Восстановление после сжатия контекста:', recovery, !taskState && manualTaskHint].filter(Boolean).join('\n')
     );
     return;
   }

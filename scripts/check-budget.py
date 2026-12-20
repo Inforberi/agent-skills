@@ -59,6 +59,32 @@ SCENARIOS |= {
     "specs": (1460, [*DELIVER, "skills/deliver-feature/references/specs.md"]),
     "long-work": (1235, [*DELIVER, "skills/deliver-feature/references/long-work.md"]),
 }
+# Additional opt-in paths. Each models a distinct request, not the entire catalogue.
+# Retain the historical coding ceilings above.
+SCENARIOS |= {
+    "universal-task": (950, [CORE, "skills/solve-task/SKILL.md"]),
+    "photo-edit": (1200, [CORE, "skills/visual-assets/SKILL.md", "skills/visual-assets/references/protected-region.md"]),
+    "geometry-3d": (950, [CORE, "skills/geometry-3d/SKILL.md"]),
+    "research-evidence": (950, [CORE, "skills/research-evidence/SKILL.md"]),
+    "document-data": (950, [CORE, "skills/document-data/SKILL.md"]),
+}
+# Lazy reference packets are measured independently; they are not added to the native discovery budget.
+DOMAIN_REFS = {
+    "research-evidence": ("travel-local", "find-compare", "legal", "health", "finance", "science"),
+    "solve-task": ("writing-learning", "calculation-decision"),
+}
+for owner, domains in DOMAIN_REFS.items():
+    for domain in domains:
+        SCENARIOS[f"domain-{domain}"] = (900, [CORE, f"skills/{owner}/SKILL.md", f"skills/{owner}/references/{domain}.md"])
+SCENARIOS["onec-development"] = (1000, [CORE, "skills/onec-development/SKILL.md"])
+for topic in ("bsl", "queries", "posting", "architecture", "checks"):
+    SCENARIOS[f"onec-{topic}"] = (1200, [CORE, "skills/onec-development/SKILL.md", f"skills/onec-development/references/{topic}.md"])
+SCENARIOS["api-evidence"] = (1400, [*DELIVER, "skills/setup-agent-skills/references/api-evidence.md"])
+SCENARIOS["api-source-index"] = (1800, [*DELIVER, "skills/setup-agent-skills/references/api-evidence.md", "skills/setup-agent-skills/references/source-index.md"])
+SCENARIOS["ui-copy"] = (1250, [CORE, "skills/product-ui/SKILL.md", UI + "ui-copy.md"])
+SCENARIOS["professional-writing"] = (750, [CORE, "skills/professional-writing/SKILL.md"])
+for genre in ("article", "academic", "report", "business", "technical", "editing"):
+    SCENARIOS[f"writing-{genre}"] = (1000, [CORE, "skills/professional-writing/SKILL.md", f"skills/professional-writing/references/{genre}.md"])
 TOTAL_LIMITS = {"design-to-code": 11554}
 
 
@@ -80,11 +106,18 @@ def main():
         if actual > limit:
             errors.append(f"{label}: {actual} {unit}, limit {limit}")
 
-    paths = [ROOT / "AGENTS.md", *sorted((ROOT / "skills").rglob("*.md"))]
+    paths = [ROOT / "AGENTS.md", ROOT / "START.md", ROOT / "ROUTES.md", ROOT / "HANDOFF.md", *sorted((ROOT / "skills").rglob("*.md"))]
     for path in paths:
         name = path.relative_to(ROOT).as_posix()
         if name == VENDORED:
             limit = bundle_limits["ponytail"]
+        elif name == "START.md":
+            limit = 360  # Portable copy/paste entry; not added to native metadata.
+        elif name in ("ROUTES.md", "HANDOFF.md"):
+            limit = 550  # Optional catalog/template; not added to native metadata.
+        elif any(name == f"skills/{owner}/references/{domain}.md"
+                 for owner, domains in DOMAIN_REFS.items() for domain in domains):
+            limit = 250
         elif name in ("AGENTS.md", CORE):
             limit = 450
         elif path.name == "SKILL.md":

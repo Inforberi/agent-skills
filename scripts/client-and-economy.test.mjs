@@ -153,7 +153,7 @@ test('context-pack extracts ranges, symbols, signatures, related tests, and uses
     '}',
   ].join('\n'));
   repo.put('src/calc.test.mjs', 'import { add } from "./calc.mjs";\n');
-  repo.put('.agent/stack.json', JSON.stringify({ modules: [{ path: '.', checks: ['node --test'] }] }));
+  repo.put('package.json', JSON.stringify({ scripts: { test: 'node --test' } }));
 
   const sym = repo.run('context-pack', ['--json', 'src/calc.mjs#add']);
   assert.equal(sym.status, 0, sym.stderr);
@@ -161,7 +161,7 @@ test('context-pack extracts ranges, symbols, signatures, related tests, and uses
   assert.equal(parsed.items[0].kind, 'symbol');
   assert.match(parsed.items[0].snippet, /return a \+ b/);
   assert.deepEqual(parsed.relatedTests, ['src/calc.test.mjs']);
-  assert.equal(parsed.checkCommand, 'node --test');
+  assert.equal(parsed.checkCommand, 'npm run test');
   assert.equal(parsed.cacheHits, 0);
 
   const cached = repo.run('context-pack', ['--json', 'src/calc.mjs']);
@@ -175,7 +175,7 @@ test('context-pack extracts ranges, symbols, signatures, related tests, and uses
   assert.equal(card.status, 0, card.stderr);
   assert.match(card.stdout, /^GOAL: Fix add/m);
   assert.match(card.stdout, /^FILES: src\/calc\.mjs:5-7/m);
-  assert.match(card.stdout, /^CHECK: node --test/m);
+  assert.match(card.stdout, /^CHECK: npm run test/m);
   assert.ok(!card.stdout.includes('--- CONTEXT'));
 
   const embedded = repo.run('context-pack', ['--card', '--embed', '--goal', 'Fix add', 'src/calc.mjs:5-7']);
@@ -194,12 +194,13 @@ test('project-hook before-read warns on duplicate unchanged reads and resets on 
   const file = repo.put('big.js', bigLines);
 
   const readEvent = (extra = {}) => JSON.stringify({
-    cwd: repo.dir,
+    cwd: repo.dir, session_id: 'known',
     hook_event_name: 'BeforeTool',
     tool_name: 'read_file',
     tool_input: { file_path: file, ...extra },
   });
 
+  const name = 'read-ledger-' + createHash('sha256').update(JSON.stringify(['known',null])).digest('hex').slice(0,24) + '.json';
   const first = repo.run('project-hook', ['before-read'], { input: readEvent() });
   assert.equal(first.status, 0, first.stderr);
   assert.match(JSON.parse(first.stdout).hookSpecificOutput.additionalContext, /320 строк/);
@@ -208,8 +209,8 @@ test('project-hook before-read warns on duplicate unchanged reads and resets on 
     input: JSON.stringify({ ...JSON.parse(readEvent(extra)), hook_event_name: 'AfterTool', tool_response: { content } }),
   });
   assert.equal(record({}, 'truncated').status, 0);
-  assert.equal(existsSync(join(repo.dir, '.agent', 'read-ledger.json')), false);
-  repo.put('.agent/read-ledger.json', JSON.stringify({ version: 1,
+  assert.equal(existsSync(join(repo.dir, '.agent', name)), false);
+  repo.put('.agent/' + name, JSON.stringify({ version: 1,
     files: { 'big.js': { sha256: createHash('sha256').update(bigLines).digest('hex'), ranges: [[1,320]] } },
   }));
   assert.doesNotMatch(repo.run('project-hook', ['before-read'], { input: readEvent() }).stdout, /не менялся/);
@@ -222,51 +223,28 @@ test('project-hook before-read warns on duplicate unchanged reads and resets on 
   writeFileSync(file, bigLines + '\nconst extra = 1;\n');
   const afterChange = repo.run('project-hook', ['before-read'], { input: readEvent({ start_line: 300, end_line: 321 }) });
   assert.equal(afterChange.status, 0, afterChange.stderr);
-  assert.equal(afterChange.stdout, '');
+  assert.match(afterChange.stdout, /321-321/);
 
   // Session start resets read-ledger
   const session = repo.run('project-hook', ['session'], {
-    input: JSON.stringify({ cwd: repo.dir, hook_event_name: 'SessionStart' }),
+    input: JSON.stringify({ cwd: repo.dir, session_id: 'known', hook_event_name: 'SessionStart' }),
   });
   assert.equal(session.status, 0, session.stderr);
-  assert.equal(existsSync(join(repo.dir, '.agent', 'read-ledger.json')), false);
+  assert.equal(existsSync(join(repo.dir, '.agent', name)), false);
 
-  // PreCompact clears read-ledger and reminds about .agent/task-state.md when present
+  // Unbound legacy notes are not injected or deleted, even for an apparently matching branch.
   record({ start_line: 1, end_line: 10 }, bigLines.split('\n').slice(0, 10).join('\n'));
-  assert.equal(existsSync(join(repo.dir, '.agent', 'read-ledger.json')), true);
-  execFileSync('git', ['checkout', '-qb', 'feat-a'], { cwd: repo.dir });
-  repo.put('.agent/task-state.md', 'BRANCH: feat-a\nSTATUS: in_progress\n- Goal: test\n');
-  const compact = repo.run('project-hook', ['pre-compact'], {
-    input: JSON.stringify({ cwd: repo.dir, hook_event_name: 'PreCompact' }),
-  });
-  assert.equal(compact.status, 0, compact.stderr);
-  assert.equal(existsSync(join(repo.dir, '.agent', 'read-ledger.json')), false);
-  assert.equal(existsSync(join(repo.dir, '.agent', 'compact-snapshot.json')), true);
-  assert.match(JSON.parse(compact.stdout).hookSpecificOutput.additionalContext, /\.agent\/task-state\.md/);
+  assert.ok(existsSync(join(repo.dir, '.agent', name)));
+  repo.put('.agent/task-state.md', 'STATUS: done\nNEXT: private legacy note\n');
+  for (const [action,event] of [['pre-compact','PreCompact'], ['post-compact','PostCompact']]) {
+    const r = repo.run('project-hook', [action], { input: JSON.stringify({cwd:repo.dir,session_id:'known',hook_event_name:event}) });
+    assert.equal(r.status, 0, r.stderr);
+    assert.doesNotMatch(r.stdout, /private legacy note/);
+    assert.match(r.stdout, /load --task KEY/);
+  }
+  assert.ok(!existsSync(join(repo.dir, '.agent', name)));
+  assert.ok(existsSync(join(repo.dir, '.agent/task-state.md')));
 
-  // PostCompact restores task-state on matching branch, and hides it on another branch
-  const postMatch = repo.run('project-hook', ['post-compact'], {
-    input: JSON.stringify({ cwd: repo.dir, hook_event_name: 'PostCompact' }),
-  });
-  assert.equal(postMatch.status, 0, postMatch.stderr);
-  assert.match(JSON.parse(postMatch.stdout).hookSpecificOutput.additionalContext, /Goal: test/);
-
-  repo.put('.agent/task-state.md', 'BRANCH: other-branch\nSTATUS: in_progress\n- Goal: secret-other\n');
-  const postOther = repo.run('project-hook', ['post-compact'], {
-    input: JSON.stringify({ cwd: repo.dir, hook_event_name: 'PostCompact' }),
-  });
-  assert.equal(postOther.status, 0, postOther.stderr);
-  assert.ok(!JSON.parse(postOther.stdout).hookSpecificOutput.additionalContext.includes('secret-other'));
-  assert.match(JSON.parse(postOther.stdout).hookSpecificOutput.additionalContext, /big\.js/);
-
-  // Completed task-state (STATUS: done) is automatically deleted
-  repo.put('.agent/task-state.md', 'BRANCH: feat-a\nSTATUS: done\n- Goal: finished\n');
-  const sessionCompact = repo.run('project-hook', ['session'], {
-    input: JSON.stringify({ cwd: repo.dir, hook_event_name: 'SessionStart', source: 'compact' }),
-  });
-  assert.equal(sessionCompact.status, 0, sessionCompact.stderr);
-  assert.equal(existsSync(join(repo.dir, '.agent', 'task-state.md')), false);
-  assert.ok(!JSON.parse(sessionCompact.stdout).hookSpecificOutput.additionalContext.includes('finished'));
 });
 
 test('detect-stack detects django/terraform, caches per scope without untracked churn, and invalidates on dirty source edits', t => {

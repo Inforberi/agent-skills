@@ -1,3 +1,5 @@
+import { filePackage, namedRepair } from './package-scope.mjs';
+import { domainProfile, routeEntry } from './domain-router.mjs';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { constants, copyFileSync, existsSync, lstatSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
@@ -47,13 +49,27 @@ function readEntries(file) {
   return entries(JSON.parse(readFileSync(file, 'utf8')));
 }
 
-function projectLockPath() {
-  const file = realpathSync(lockFile);
-  const path = relative(realpathSync(process.cwd()), file);
+function projectLockPath(directory = process.cwd()) {
+  const file = realpathSync(join(directory, lockFile));
+  const path = relative(realpathSync(directory), file);
   if (isAbsolute(path) || path === '..' || path.startsWith('..' + sep)) {
     throw new Error('skills.lock must resolve inside the project');
   }
   return file;
+}
+
+// Consult without a Git executable. A standalone cwd can supply its own lock; only
+// inherit an ancestor lock when a repository marker establishes the boundary.
+function taskLockPath() {
+  const cwd = realpathSync(process.cwd());
+  const present = path => lstatSync(path, { throwIfNoEntry: false }) !== undefined;
+  if (present(join(cwd, lockFile))) return projectLockPath(cwd);
+  let nearest;
+  for (let dir = cwd;; dir = dirname(dir)) {
+    if (!nearest && present(join(dir, lockFile))) nearest = dir;
+    if (present(join(dir, '.git'))) return nearest ? projectLockPath(nearest) : seed;
+    if (dirname(dir) === dir) return seed;
+  }
 }
 
 function writeLockAtomic(file, lock, mode) {
@@ -225,24 +241,289 @@ function matchesTerm(queryText, term) {
   return queryText.includes(lower);
 }
 
+// This is an initial reading recommendation, never a ceiling on verification.
+// Recognize an explicit single-file change boundary, not just a filename mentioned in a request.
+function codeContext(query, flow, changedKeys, word) {
+  const file = String.raw`[\p{L}\p{N}_.@/-]+\.[a-z][a-z0-9]{0,11}(?![\p{L}\p{N}_/-]|\.[\p{L}\p{N}_])`;
+  const scoped = new RegExp(flow.singleFile + '[`"«]?' + file, 'iu').test(query);
+  // Start only at token boundaries so long plain words and paths aren't rescanned at every character.
+  const path = new RegExp(String.raw`(?<![\p{L}\p{N}_.@/-])` + file, 'gu');
+  const local = scoped && new Set([...query.matchAll(path)].map(m => m[0])).size === 1;
+  const extended = changedKeys.some(key => flow.riskKeys.includes(key)) || word(flow.broadImpact).test(query)
+    || flow.criticalChanges.some(pattern => word(pattern).test(query))
+    || (!local && flow.allOf.every(pattern => word(pattern).test(query)));
+  return extended ? 'extended' : local ? 'local' : 'standard';
+}
+
+// Evidence for terse edits in any language. Inspect only the named path's metadata
+// relative to cwd, never its contents or a recursive file index. Do not follow links.
+function regularTaskFile(parts) {
+  let directory = '.';
+  try {
+    for (const [i, part] of parts.entries()) {
+      directory = join(directory, part);
+      const st = lstatSync(directory, { throwIfNoEntry: false });
+      if (i === parts.length - 1) return st?.isFile() === true;
+      if (!st?.isDirectory()) return false;
+    }
+  } catch (error) {
+    if (!['EACCES', 'EPERM', 'ENOENT', 'ENOTDIR', 'ENAMETOOLONG'].includes(error.code)) throw error;
+  }
+  return false;
+}
+
+function fileEdit(clause, code, word, exists, candidates) {
+  const hints = code.fileEdit;
+  const action = word(hints.action).exec(clause);
+  if (!action || !/^(?:(?:please|only|first|пожалуйста|только|сначала)\s+)*$/iu.test(clause.slice(0, action.index))) return null;
+  let object = clause.slice(action.index + action[0].length).trimStart()
+    .replace(/^(?:(?:only|the|a|an|только)\s+){1,3}/iu, '');
+  const failure = new RegExp('^(?:' + hints.failure + ')\\s+(?:in|в)\\s+', 'iu').exec(object);
+  if (failure) object = object.slice(failure[0].length);
+  object = object.replace(/^(?:(?:typo|error|опечатку|ошибку)\s+(?:in|в)\s+)?(?:(?:в|in|the|file|named|файл|файле)\s+){0,4}/iu, '');
+  // Retain original case. A bare candidate must look like a path, not a word in prose.
+  const ref = /^(?:`([^`]+)`|"([^"]+)"|«([^»]+)»|([^\s,;!?)]+))/u.exec(object);
+  if (!ref) return null;
+  const path = (ref[1] ?? ref[2] ?? ref[3] ?? ref[4].replace(/\.$/u, '')).replace(/^\.\//u, '');
+  if (ref[4] && !/[./]/u.test(path)) return null;
+  const at = clause.length - object.length;
+  const parts = path.split('/');
+  if (candidates.some(c => c.at < at || (c.rule !== code && c.at <= at))) return null;
+  if (path.length > 512 || parts.length > 16 || parts.some(p => !/^[\p{L}\p{N}_@-][\p{L}\p{N}_.@ -]*$/u.test(p))
+      || new RegExp(hints.exclude, 'iu').test(path)) return null;
+  const verified = exists(parts);
+  if (!verified && (!failure || candidates.some(c => c.rule === code && c.at < at + ref[0].length))) return null;
+  const localKeys = verified && /\.go$/i.test(path) ? ['lang:go']
+    : verified && /\.(?:tsx|jsx|svelte|vue|css|scss|html)$/i.test(path) ? ['concern:ui'] : [];
+  return { rule: code, at, fileScoped: true, localKeys, packageScope: verified && filePackage(path) };
+}
+
+// Universal routing is opt-in. Unlike legacy --query, ambient stack hints cannot turn an
+// unrelated request into project work. Hints are editable, bilingual and never run tools.
+function classifyTask(text, requested, changedKeys) {
+  const hints = JSON.parse(readFileSync(new URL('../assets/capabilities.json', import.meta.url), 'utf8'));
+  const modes = new Map(hints.intents.map(rule => [rule.id, rule]));
+  modes.set('direct', { id: 'direct' });
+  modes.set('setup', { id: 'setup' });
+  if (requested !== undefined && !modes.has(requested)) throw new Error('Unknown --intent: ' + requested);
+  // A unicode word boundary avoids "edit" inside "credit" and supports Cyrillic stems.
+  const word = pattern => new RegExp(String.raw`(?<![\p{L}\p{N}_])(?:${pattern})`, 'iu');
+  const normal = text.normalize('NFKC').replace(/[’‘]/gu, "'").replace(/[^\S\n]+/gu, ' ').trim();
+  if (!normal) throw new Error('--task requires non-empty text');
+  const entry = routeEntry(normal);
+  // A later deliverable isn't part of the current routing step.
+  const positiveClauses = t => t.split(/\s*(?:[,;!?\n]|\.\s+|\s(?:but|а|но)\s|\s(?:and|и)\s(?=не\s|do not\s|don't\s|never\s|without\s))\s*/iu)
+    .filter(clause => clause && !new RegExp(hints.negatedStart, 'iu').test(clause));
+  const clauses = positiveClauses(entry.firstStep);
+  const first = clauses[0] ?? '';
+  const image = modes.get('image');
+  // A package can be the subject, not the deliverable: "Fix Acme: translate the
+  // opening paragraph". Reclassify only an explicit second instruction; a symptom
+  // ("the image is displaced") is not a request for a separate artifact.
+  const colon = first.indexOf(':');
+  if (!requested && colon > 0) {
+    const rest = entry.text.slice(entry.text.indexOf(first) + colon + 1).trimStart();
+    const directInstruction = new RegExp(hints.directStart, 'iu').test(rest)
+      || new RegExp(hints.textOnlyStart, 'iu').test(rest) || domainProfile(rest, 'writing');
+    const imageAction = /^(?:(?:please|пожалуйста)\s+)?/iu.exec(rest)[0].length;
+    const imageInstruction = word(image.action).exec(rest)?.index === imageAction && word(image.target).test(rest);
+    if ((directInstruction || imageInstruction) && namedRepair(first.slice(0, colon))) {
+      const result = classifyTask(rest, undefined, changedKeys);
+      if (result.intent !== 'code') return result;
+    }
+  }
+  // Advice can benefit from a specialist, but a text-only request must never
+  // recommend invoking a generator. Include constraints e.g. "don't edit the face".
+  const advisoryOnly = new RegExp(image.promptOnly, 'iu').test(first) && word(image.target).test(entry.firstStep);
+  const code = modes.get('code');
+  let fileScoped = false, packageScope = null, localKeys = [];
+  let probes = 0;
+  const exists = parts => ++probes <= 4 && regularTaskFile(parts);
+  let chosen = requested && modes.get(requested);
+  const clarify = !requested && entry.needsClarification;
+  let profile = null, onec = false;
+  if (clarify) chosen = modes.get('direct');
+  if (!chosen && entry.setup) chosen = modes.get('setup');
+  if (!chosen && advisoryOnly) chosen = image;
+  if (!chosen && new RegExp(modes.get('code').directException, 'iu').test(first)) chosen = modes.get('code');
+  const direct = new RegExp(hints.directStart, 'iu').test(first);
+  const textOnly = new RegExp(hints.textOnlyStart, 'iu').test(first);
+  if (!chosen && direct && /^(?:please\s+)?what is (?:the )?(?:(?:current|latest|cheapest|safest)\s|(?:exchange rate|price|cost) (?:of|for|between)\s)/iu.test(first)) {
+    profile = domainProfile(first, 'research');
+    chosen = modes.get('research');
+  }
+  // Explicit prose artifacts win over words in their subject (an article about code
+  // is not a request to edit code). Structured data/files and UI microcopy retain
+  // their artifact workflows; writing can support a later step if actually needed.
+  const structuredArtifact = /(?:\.(?:csv|xlsx?|docx?|pptx?|pdf|ods|odt)(?![\p{L}\p{N}])|(?:from|using|из|на основе|по данным)\s+(?:the\s+)?(?:csv|spreadsheet|таблиц|выгрузк|датасет)|(?:в формате|as (?:a )?)\s*(?:pdf|docx|xlsx)|внешн[а-я]* отч[её]т)/iu.test(entry.firstStep);
+  const interfaceCopy = /^(?:(?:please|пожалуйста)\s+)?(?:напиши|перепиши|отредактируй|улучши|создай|write|rewrite|edit|improve|create)\s+(?:(?:коротк[а-я]*|понятн[а-я]*|нов[а-я]*|ещ[её]|мне|a|the|short|clear|new|concise)\s+)*(?:текст[а-я]* (?:в интерфейсе|кнопок|для кноп[а-я]*|ошибок|в форм[еах])|ui copy|button labels?|microcopy|interface copy)/iu.test(first);
+  if (!chosen && !direct && !interfaceCopy) {
+    profile = domainProfile(first, 'writing');
+    if (profile && structuredArtifact) { chosen = modes.get('document'); profile = null; }
+    else if (profile) chosen = modes.get('writing');
+  }
+  if (!chosen && interfaceCopy) {
+    // A copy-only request does not need the ambient code stack. Named source
+    // files still belong to engineering; the UI profile applies in both modes.
+    chosen = /(?:\b[\p{L}\p{N}_-]+\.(?:tsx?|jsx?|vue|svelte|html|py|rb|kt|swift|dart|bsl)\b|(?:в файле|in file)\s)/iu.test(entry.firstStep) ? code : modes.get('ui-copy');
+    profile = { owner: 'product-ui', path: 'skills/product-ui/references/ui-copy.md' };
+  }
+  if (!chosen && textOnly) {
+    profile = domainProfile(first, 'general');
+    if (profile) chosen = modes.get(profile.intent);
+  }
+  if (!chosen && !direct && !textOnly) {
+    for (const clause of clauses) {
+      // Prefer the first requested artifact: "image of a website" vs "website for images".
+      const candidates = hints.intents.flatMap(rule => {
+        const phrase = rule.phrases && word(rule.phrases).exec(clause);
+        const action = rule.action && word(rule.action).exec(clause);
+        const target = action && word(rule.target).exec(clause);
+        if (!phrase && !target) {
+          const secondary = rule.contextual && word(rule.contextual.action).test(clause)
+            && word(rule.contextual.context).test(entry.firstStep);
+          return secondary || (rule.standalone && word(rule.standalone).test(clause))
+            ? [{ rule, at: Infinity }] : [];
+        }
+        return [{ rule, at: Math.min(phrase?.index ?? Infinity, target?.index ?? Infinity) }];
+      });
+      // A software artifact still wins when the product happens to be about travel,
+      // finance or health. 1C is also a business product; the brand isn't code intent.
+      const onecMarker = word(hints.onec.marker).test(clause) || /\.bsl(?![\p{L}\p{N}_])/iu.test(clause);
+      const onecTask = onecMarker && word(hints.onec.action).test(clause)
+        && (word(hints.onec.artifact).test(clause) || /\.bsl(?![\p{L}\p{N}_])/iu.test(clause));
+      if (onecTask) {
+        candidates.push({ rule: code, at: 0 });
+      }
+      if (entry.review && clause === first) candidates.push({ rule: code, at: 0 });
+      const file = fileEdit(clause, code, word, exists, candidates);
+      if (file) candidates.push(file);
+      // A verified repair target establishes scope, but not permission to override an
+      // earlier requested non-code artifact. Inspect at most the initial clause.
+      let best = candidates.sort((a, b) => a.at - b.at)[0];
+      if (clause === first && !file && (!best || best.rule === code)) {
+        packageScope = namedRepair(clause);
+        if (packageScope && !best) best = { rule: code };
+      }
+      if (best) {
+        chosen = best.rule;
+        fileScoped = Boolean(file && best.rule === code);
+        if (fileScoped) { localKeys = file.localKeys; packageScope = file.packageScope; }
+      }
+      // Never use a domain word as a reason to load a second workflow. Strong
+      // software/design/artifact signals keep their existing precedence.
+      if (!chosen || ['research','general'].includes(chosen.id)) {
+        profile = domainProfile(clause, chosen?.id);
+        if (profile) chosen = modes.get(profile.intent);
+      }
+      if (chosen) { onec = chosen.id === 'code' && onecTask; break; }
+    }
+  }
+  if (['research','general','writing'].includes(requested)) profile = domainProfile(first, requested);
+  chosen ||= modes.get('direct');
+  if (requested === 'code' && !entry.remoteReview) {
+    const file = fileEdit(first, code, word, exists, []);
+    if (file) { fileScoped = true; localKeys = file.localKeys; packageScope = file.packageScope; }
+    else packageScope = namedRepair(first);
+  }
+  const keys = [...(chosen.key ? [chosen.key] : []), ...localKeys];
+  if (packageScope?.primary && !keys.includes(packageScope.primary)) keys.push(packageScope.primary);
+  if (chosen.id === 'code' && (interfaceCopy || clauses.some(c => word(chosen.uiTarget).test(c)))) keys.push('concern:ui');
+  if (chosen.id === 'code' && (onec || (requested && word(hints.onec.marker).test(first)))) keys.push('lang:1c');
+  if (chosen.id === 'code' && entry.review) keys.push('task:review');
+  const positiveQuery = clauses.join('; ').toLowerCase();
+  const flow = chosen.workflow;
+  // Risk and verification still cover the full engineering change, not only its first step.
+  const riskQuery = flow && entry.firstStep !== entry.text ? positiveClauses(entry.text).join('; ').toLowerCase() : positiveQuery;
+  const contextLevel = flow && codeContext(riskQuery, flow, entry.remoteReview ? [] : changedKeys, word);
+  const workflow = chosen.id === 'setup' ? 'setup-agent-skills' : contextLevel === 'extended' ? flow.skill : null;
+  const isolatedStack = fileScoped || onec;
+  return { intent: chosen.id, useProjectContext: chosen.id === 'code' && !entry.remoteReview, keys, positiveQuery, workflow, contextLevel, isolatedStack, packageScope,
+    profile, clarification: clarify ? entry.question : null, advisoryOnly: advisoryOnly && chosen.id === 'image' };
+}
+
+// A scanner key describes the checkout, not necessarily this change. Narrow the
+// ambient specialties using the requested surface; never filter explicit changes.
+// No extra filesystem walk, manifest reads, or always-loaded instructions.
+function codeSpecialties(task, ambient, changed) {
+  const q = task.positiveQuery;
+  const explicit = new Set(changed);
+  const ui = task.keys.includes('concern:ui') || explicit.has('concern:ui');
+  const data = /(?<![\p{L}\p{N}_])(?:sql\b|postgres(?:ql)?\b|database\b|schema migration|db\b|pgx\b|бд(?![а-я])|баз[аеуы] данных|миграци[а-я]* (?:схем|таблиц|данных)|запрос[а-я]* к баз)/iu.test(q)
+    || changed.some(k => k.startsWith('db:') || k.startsWith('orm:') || k === 'concern:data');
+  // “Preserve the public API” is equally normal in a parser or math library.
+  // An API implementation target or a network boundary is different evidence.
+  const api = /(?<![\p{L}\p{N}_])(?:rest(?:ful)?|web|service|server|network) api\b|\bapi(?: endpoints?| routes?| handlers?| gateway| server| service|\/\w)|\b(?:implement|build|create) (?:a |an |the )?(?:new )?api\b|(?:реализуй|создай|разработай) (?:новый )?api\b/iu.test(q);
+  const backend = api || data || /(?<![\p{L}\p{N}_])(?:backend|back-end|http\b|https\b|grpc\b|endpoint|handler\b|middleware|server\b|worker\b|goroutine|channel\b|concurren|parallel|data race|race condition|deadlock|mutex|cancel(?:lation)?\b|timeout\b|io\.(?:reader|writer|copy|readall)|i\/o\b|file i\/o|network\b|б[эе]кенд|эндпоинт|обработчик|сервер|горути|конкурентн|параллельн|блокировк|чтени[ея] файл|запис[ьи] (?:в )?файл|ввод[-/]вывод)/iu.test(q)
+    || task.contextLevel === 'extended' || explicit.has('concern:concurrency');
+  // Don't borrow an arbitrary language, database or web framework from siblings.
+  const candidates = [...ambient, ...changed];
+  const unique = (key, family) => !candidates.some(k => k !== key && family(k));
+  const web = k => ['framework:nextjs','framework:sveltekit'].includes(k);
+  const next = /\b(?:next\.?js|app router|pages router|react)\b/iu.test(q);
+  const svelte = /\bsvelte(?:kit)?\b/iu.test(q);
+  const db = k => k.startsWith('db:');
+  const oneGo = task.keys.includes('lang:go') || /\b(?:golang|go)\b/iu.test(q)
+    || (!ui && unique('lang:go', k => k.startsWith('lang:')));
+  return key => {
+    if (key === 'concern:ui') return ui;
+    if (key === 'lang:go') return backend && oneGo;
+    if (key.startsWith('framework:') || db(key) || key.startsWith('orm:')) {
+      const name = key.split(':')[1];
+      const named = new RegExp('(?<![\\p{L}\\p{N}_])' + escapeRegex(name) + '(?![\\p{L}\\p{N}_])', 'iu').test(q);
+      if (named || (key === 'db:postgresql' && /\b(?:postgres|pgx)\b/iu.test(q))) return true;
+      if (web(key)) {
+        if (next || svelte) return key === 'framework:nextjs' ? next : svelte;
+        return ui && unique(key, web);
+      }
+      if (db(key)) return data && unique(key, db);
+      return false;
+    }
+    return true;
+  };
+}
+
 function routeSkills(approved, args, values) {
-  const changedArgKeys = values['changed-key'] ?? [];
+  let changedArgKeys = values['changed-key'] ?? [];
   if (args.some(key => !stackKey.test(key)) || changedArgKeys.some(key => !stackKey.test(key))) {
     throw new Error('Invalid routing key');
   }
+  if (values.task !== undefined && values.query !== undefined) throw new Error('Choose --task or --query, not both');
+  if (values.intent !== undefined && values.task === undefined) throw new Error('--intent requires --task');
+  const task = values.task === undefined ? null : classifyTask(values.task, values.intent, changedArgKeys);
+  if (task && !task.useProjectContext) { args = []; changedArgKeys = []; }
+  // A named-file fallback is not evidence that a sibling package's stack applies.
+  // Actual change keys and explicit task triggers still participate in scoring.
+  if (task?.isolatedStack && !task.packageScope) args = [];
+  if (task?.packageScope) args = args.filter(key => task.packageScope.allowed?.includes(key));
+  const relevant = task?.useProjectContext ? codeSpecialties(task, args, changedArgKeys) : null;
+  if (relevant) args = args.filter(relevant);
   const routingConfig = JSON.parse(readFileSync(triggersFile, 'utf8'));
-  const queryText = (values.query ?? '').toLowerCase();
-  const inferredKeys = [];
+  const queryText = task ? ((task.useProjectContext || task.intent === 'design') ? task.positiveQuery : '') : (values.query ?? '').toLowerCase();
+  const inferredKeys = (task?.keys ?? []).filter(key => !relevant || relevant(key));
 
   if (queryText) {
     for (const rule of routingConfig.queryTriggers ?? []) {
+      // A software request about image handling is not an image-generation request.
+      if (task?.intent === 'code' && rule.key === 'task:visual-assets') continue;
+      // Parsers and authentication also have tokens. “Theme” or bare “токены”
+      // is design evidence only when the requested/changed surface really is UI.
+      if (task?.intent === 'code' && rule.key === 'task:design-system') {
+        if (/(?<![\p{L}\p{N}_])(?:design[- ](?:tokens?|systems?)\b|дизайн[- ](?:токен|систем)|токен[а-яё]* дизайн|темизаци|цветов[а-яё]+ токен)/iu.test(queryText)) {
+          inferredKeys.push(rule.key);
+          continue;
+        }
+        if (!inferredKeys.includes('concern:ui') && !changedArgKeys.includes('concern:ui')) continue;
+      }
       if (rule.terms.some(term => matchesTerm(queryText, term))) {
         inferredKeys.push(rule.key);
       }
     }
   }
 
-  const creating = inferredKeys.some(key => key.startsWith('task:figma-') || key === 'task:code-connect' || (key === 'task:design-from-brief' && queryText.includes('без макета')));
+  if (task?.intent === 'design' && queryText.includes('figma') && !inferredKeys.some(key => key.startsWith('task:figma-'))
+      && /(?:create|design|создай|спроектируй)/u.test(queryText)) inferredKeys.push('task:figma-create');
+  const creating = task?.intent === 'design' || inferredKeys.some(key => key.startsWith('task:figma-') || key === 'task:code-connect' || (key === 'task:design-from-brief' && queryText.includes('без макета')));
   if (creating && inferredKeys.includes('task:build-from-design')) inferredKeys.splice(inferredKeys.indexOf('task:build-from-design'), 1);
   if (!creating && inferredKeys.includes('task:build-from-design') && inferredKeys.includes('task:design-from-brief')) {
     inferredKeys.splice(inferredKeys.indexOf('task:design-from-brief'), 1);
@@ -256,7 +537,9 @@ function routeSkills(approved, args, values) {
   const matches = allApproved
     .map((skill, idx) => {
       if (loaded.has(skill.name) || skill.explicit) return null;
-      let score = 0;
+      // A compound engineering risk can benefit from the bundled delivery workflow;
+      // explicit review/design/etc. triggers still rank above this fallback.
+      let score = task?.workflow === skill.name && skill.source === 'bundle' ? 4 : 0;
       for (const key of skill.keys) {
         if (changedSet.has(key)) score += 10;
         if (inferredSet.has(key)) score += 6;
@@ -277,7 +560,7 @@ function routeSkills(approved, args, values) {
     throw new Error('--limit must be a positive integer');
   }
 
-  if (!values.detail) {
+  if (!values.detail && !task) {
     const out = explicitLimit ? allMatchedNames.slice(0, explicitLimit) : allMatchedNames;
     console.log(JSON.stringify(out));
     return;
@@ -285,38 +568,60 @@ function routeSkills(approved, args, values) {
 
   let selected = matches;
   let capWarning = null;
-  if (explicitLimit !== null) {
+  if (explicitLimit !== null && !task) {
     if (matches.length > explicitLimit) {
       selected = matches.slice(0, explicitLimit);
       capWarning = `Matched ${matches.length} skills; capped to ${selected.length} (--limit ${explicitLimit})`;
     }
   } else {
-    const isTaskOrTool = skill => skill.keys.length > 0 && skill.keys.every(k => k.startsWith('task:') || k.startsWith('tool:'));
+    const isTaskOrTool = skill => task?.workflow === skill.name || (skill.keys.length > 0
+      && skill.keys.every(k => k.startsWith('task:') || k.startsWith('tool:')));
     const stackSelected = matches.filter(s => !isTaskOrTool(s)).slice(0, 2);
     const taskSelected = matches.filter(s => isTaskOrTool(s)).slice(0, 1);
-    const chosenSet = new Set([...stackSelected, ...taskSelected].map(s => s.name));
-    const queue = [...stackSelected, ...taskSelected];
-    while (queue.length) {
-      const current = queue.shift();
-      for (const req of current.requires ?? []) {
-        const dep = approved.get(req);
-        if (dep && !dep.explicit && !loaded.has(req) && !chosenSet.has(req)) {
-          chosenSet.add(req);
-          queue.push(dep);
+    const primary = new Set([...stackSelected, ...taskSelected].map(skill => skill.name));
+    const chosenSet = new Set();
+    const skipped = [];
+    // --task is a recommendation, not a catalog listing. Keep the same bounded answer
+    // with and without --detail; never recommend a parent without required companions.
+    for (const candidate of matches.filter(skill => primary.has(skill.name))) {
+      const group = new Set();
+      const queue = [candidate];
+      let complete = true;
+      while (queue.length) {
+        const current = queue.pop();
+        if (group.has(current.name) || chosenSet.has(current.name)) continue;
+        group.add(current.name);
+        for (const req of current.requires ?? []) {
+          if (loaded.has(req)) continue;
+          const dep = approved.get(req);
+          if (dep && !dep.explicit) queue.push(dep);
+          else if (task) complete = false;
         }
       }
+      if (!complete || (explicitLimit !== null && chosenSet.size + group.size > explicitLimit)) {
+        skipped.push(candidate.name);
+        continue;
+      }
+      for (const name of group) chosenSet.add(name);
     }
     const matchedNamesSet = new Set(allMatchedNames);
     const extraCompanions = [...chosenSet]
       .filter(name => !matchedNamesSet.has(name))
       .map(name => approved.get(name));
     selected = [...matches.filter(s => chosenSet.has(s.name)), ...extraCompanions];
-    if (matches.some(s => !chosenSet.has(s.name))) {
+    if (skipped.length) {
+      capWarning = 'Not selected (required companion unavailable or outside --limit): ' + skipped.join(', ');
+    } else if (matches.some(s => !chosenSet.has(s.name))) {
       capWarning = `Matched ${matches.length} skills; capped to ${selected.length} (max 2 stack + 1 task plus required companions)`;
     }
   }
 
   const selectedNames = new Set(selected.map(s => s.name));
+  if (!values.detail) return console.log(JSON.stringify([...selectedNames]));
+  const p = task?.profile;
+  const owner = p && approved.get(p.owner);
+  const profileRefs = owner?.source === 'bundle' && !owner.explicit && (selectedNames.has(p.owner) || loaded.has(p.owner))
+    && !loaded.has(p.path) ? [p.path] : [];
   const deferredSkills = allMatchedNames.filter(name => !selectedNames.has(name));
   const selectedCoveredKeys = new Set(
     allApproved
@@ -331,7 +636,11 @@ function routeSkills(approved, args, values) {
   const deferredKeys = [...keys].filter(k => allCoveredKeys.has(k) && !selectedCoveredKeys.has(k)).sort();
   const uncoveredKeys = [...keys].filter(k => !allCoveredKeys.has(k)).sort();
   const discoveryQueries = routingConfig.discoveryQueries ?? {};
-  const integrations = [...new Set([...keys].flatMap(key => routingConfig.integrations?.[key] ?? []))];
+  // A deferred framework is not a request for its integration. Explicit task/tool
+  // hints may still identify native capabilities even without a bundled skill.
+  const integrationKeys = [...keys].filter(k => !task || inferredSet.has(k) || changedSet.has(k)
+    || selectedCoveredKeys.has(k) || k.startsWith('task:') || k.startsWith('tool:'));
+  const integrations = [...new Set(integrationKeys.flatMap(key => routingConfig.integrations?.[key] ?? []))];
   if (keys.has('task:build-from-design') && queryText.includes('figma')) integrations.push('figma-design-to-code');
   const suggestedFinds = uncoveredKeys.filter(key => !routingConfig.integrations?.[key]?.some(name => loaded.has(name))).map(key => {
     const query = discoveryQueries[key] ?? key.split(':')[1] ?? key;
@@ -339,6 +648,10 @@ function routeSkills(approved, args, values) {
   });
 
   console.log(JSON.stringify({
+    ...(task ? { intent: task.intent, useProjectContext: task.useProjectContext, profileRefs,
+      needsClarification: Boolean(task.clarification), ...(task.clarification ? { clarificationQuestion: task.clarification } : {}),
+      ...(task.contextLevel ? { contextLevel: task.contextLevel } : {}),
+      ...(task.advisoryOnly ? { advisoryOnly: true } : {}) } : {}),
     skills: selected.map(s => s.name),
     allMatched: allMatchedNames,
     deferredSkills,
@@ -346,7 +659,7 @@ function routeSkills(approved, args, values) {
     inferredKeys: [...new Set(inferredKeys)],
     uncoveredKeys,
     suggestedFinds,
-    integrations: integrations.filter(name => !loaded.has(name)),
+    integrations: task?.advisoryOnly ? [] : integrations.filter(name => !loaded.has(name)),
     capWarning,
   }, null, 2));
 }
@@ -510,6 +823,8 @@ function main() {
       loaded: { type: 'string', multiple: true },
       'dry-run': { type: 'boolean' },
       query: { type: 'string' },
+      task: { type: 'string' },
+      intent: { type: 'string' },
       'changed-key': { type: 'string', multiple: true },
       detail: { type: 'boolean' },
       limit: { type: 'string' },
@@ -535,7 +850,9 @@ function main() {
     }
     mergeDefaults(defaults);
   } else if (action === 'route') {
-    routeSkills(readEntries(projectLockPath()), args, values);
+    // Standalone consultation is read-only. Never relax the project lock for install/update.
+    const file = values.task !== undefined ? taskLockPath() : projectLockPath();
+    routeSkills(readEntries(file), args, values);
   } else if (action === 'find') {
     findSkills(args, values);
   } else if (action === 'approve') {
@@ -572,7 +889,7 @@ function main() {
   } else if (action === 'validate') {
     readEntries(projectLockPath());
   } else {
-    throw new Error('Usage: skill-lock.mjs init | validate | route [--loaded SKILL] [--query TEXT] [--detail] [KEY...] | find "<query>" | approve ... | install|doctor|update|remove --agent ID [--revision SHA] [--explicit] [--dry-run] [SKILL...]');
+    throw new Error('Usage: skill-lock.mjs init | validate | route [--loaded SKILL] [--query TEXT | --task TEXT [--intent MODE]] [--detail] [KEY...] | find "<query>" | approve ... | install|doctor|update|remove --agent ID [--revision SHA] [--explicit] [--dry-run] [SKILL...]');
   }
 }
 

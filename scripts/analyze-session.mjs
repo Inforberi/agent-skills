@@ -1,6 +1,6 @@
-import { requestedRange, mergeRanges, missingRanges } from '../skills/setup-agent-skills/scripts/read-ranges.mjs';
+import { requestedRange, mergeRanges, missingRanges, shellRead } from '../skills/setup-agent-skills/scripts/read-ranges.mjs';
 import { readFileSync, realpathSync } from 'node:fs';
-import { basename, dirname } from 'node:path';
+import { basename, dirname, isAbsolute, normalize, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
 
@@ -33,37 +33,55 @@ function detectFormat(events, filePath) {
   for (const event of events) {
     if (!event || typeof event !== 'object') continue;
     if (event.type === 'assistant' || event.type === 'user' || event.message?.content) return 'claude';
-    if (event.type === 'turn.completed' || event.type === 'item.completed' || event.type === 'thread.started') return 'codex';
+    if (['turn.started','turn.completed','turn.failed','item.completed','thread.started','context_compacted'].includes(event.type)) return 'codex';
     if (event.usageMetadata || event.tokens || event.tool_call || event.functionCall || readToolNames.has(event.tool)) return 'gemini';
   }
   throw new Error(`Unsupported session transcript format: ${filePath}`);
 }
 
-function addTokens(bucket, usage, format) {
-  if (!usage || typeof usage !== 'object') return;
-  const input = Number(usage.input_tokens ?? usage.promptTokenCount ?? usage.input ?? 0);
-  const cached = Number(usage.cache_read_input_tokens ?? usage.cached_input_tokens ?? usage.cachedContentTokenCount ?? usage.cached ?? 0);
-  const output = Number(usage.output_tokens ?? usage.candidatesTokenCount ?? usage.output ?? 0);
-  const cacheCreate = Number(usage.cache_creation_input_tokens ?? 0);
-  const cachedSeparate = format === 'claude'
-    || usage.cache_read_input_tokens !== undefined
-    || usage.cache_creation_input_tokens !== undefined;
-  const totalInput = cachedSeparate ? input + cached + cacheCreate : input;
-  bucket.input += totalInput;
-  bucket.cached += cached;
-  bucket.uncached += Math.max(0, totalInput - cached);
-  bucket.output += output;
+const fields = ['input', 'cached', 'uncached', 'output'];
+const fileKey = (cwd, path) => normalize(isAbsolute(path) || typeof cwd !== 'string' ? path : join(cwd, path));
+const count = n => Number.isSafeInteger(n) && n >= 0 ? n : null;
+const sum = ns => ns.length && ns.every(n => count(n) !== null) ? count(ns.reduce((a,b) => a+b, 0)) : null;
+function counters(usage, format) {
+  const u = usage ?? {};
+  const primary = count(u.input_tokens ?? u.promptTokenCount ?? u.input);
+  const cached = count(u.cache_read_input_tokens ?? u.cached_input_tokens ?? u.cachedContentTokenCount ?? u.cached);
+  const created = count(u.cache_creation_input_tokens);
+  const claude = format === 'claude';
+  const input = claude ? sum([primary,cached,created]) : primary;
+  const uncached = claude ? sum([primary,created]) : input !== null && cached !== null && cached <= input ? input-cached : null;
+  const output = u.candidatesTokenCount !== undefined ? sum([count(u.candidatesTokenCount),count(u.thoughtsTokenCount)]) : count(u.output_tokens ?? u.output);
+  return { input, cached, uncached, output };
 }
-
+function summarize(rows) {
+  const tokens = {}, knownSubtotal = {};
+  for (const field of fields) {
+    const values = rows.map(r => r[field]);
+    tokens[field] = sum(values);
+    knownSubtotal[field] = sum(values.filter(n => n !== null));
+  }
+  return { tokens, knownSubtotal };
+}
+// Bytes of returned text, not bytes of source or model tokens. No payload in reports.
+function resultMeta(text, lines, truncated = false) {
+  if (typeof text !== 'string') return { resultLines:count(lines), truncated, bytes:null };
+  truncated ||= /(?:\[output truncated\]|\.\.\.\s*\d+ (?:tokens|characters) truncated\s*\.\.\.)/i.test(text);
+  return { resultLines: count(lines) ?? (text ? text.replace(/\n$/, '').split('\n').length : 0), bytes:Buffer.byteLength(text), truncated };
+}
 function normalizeEvents(events, format) {
   const normalized = [];
   if (format === 'claude') {
-    const toolResultLines = new Map();
+    const toolResults = new Map();
+    const messages = new Map();
     const failed = new Set();
     for (const event of events) {
       const participant = event.agentId ?? event.parent_tool_use_id ?? 'main';
-      if (event.message?.usage) {
-        normalized.push({ kind: 'usage', participant, usage: event.message.usage });
+      if (event.type === 'assistant' || event.message?.usage) {
+        const id = event.message?.id;
+        const key = id ? JSON.stringify([participant,id]) : Symbol();
+        const prev = messages.get(key);
+        messages.set(key, { kind: 'usage', participant, usage: event.message?.usage ?? prev?.usage });
       }
       const blocks = Array.isArray(event.message?.content) ? event.message.content : [];
       for (const block of blocks) {
@@ -73,8 +91,8 @@ function normalizeEvents(events, format) {
             : Array.isArray(block.content)
               ? block.content.map(c => c.text ?? '').join('\n')
               : '';
-          if (block.is_error || block.truncated) failed.add(block.tool_use_id);
-          toolResultLines.set(block.tool_use_id, text ? text.split(/\r?\n/).length : 0);
+          if (block.is_error) failed.add(block.tool_use_id);
+          toolResults.set(block.tool_use_id, resultMeta(typeof block.content === 'string' || (Array.isArray(block.content) && block.content.every(c => typeof c.text === 'string')) ? text : null, null, Boolean(block.truncated)));
         }
       }
     }
@@ -90,19 +108,25 @@ function normalizeEvents(events, format) {
             name: block.name,
             failed: failed.has(block.id),
             input: block.input ?? {},
-            resultLines: toolResultLines.get(block.id) ?? Number(block.resultLines ?? 0),
+            ...(toolResults.get(block.id) ?? resultMeta(null, block.resultLines)),
           });
         }
       }
     }
-    return normalized;
+    return [...messages.values(), ...normalized];
   }
 
   if (format === 'codex') {
+    const pending = new Set();
     for (const event of events) {
       const participant = event.subagent_id ?? event.participant ?? 'main';
-      if (event.type === 'turn.completed' && event.usage) {
-        normalized.push({ kind: 'usage', participant, usage: event.usage });
+      if (event.type === 'turn.started') {
+        if (pending.has(participant)) normalized.push({ kind:'usage', participant });
+        pending.add(participant);
+      }
+      if (event.type === 'turn.completed' || event.type === 'turn.failed') {
+        normalized.push({ kind:'usage', participant, usage:event.usage });
+        pending.delete(participant);
       }
       if (event.type === 'context_compacted' || event.item?.type === 'context_compaction') {
         normalized.push({ kind: 'compact', participant });
@@ -110,14 +134,15 @@ function normalizeEvents(events, format) {
       }
       if (event.type === 'item.started' || event.type === 'item.updated') continue;
       const item = event.item ?? event;
+      if (event.type === 'item.completed') pending.add(participant);
       if (item?.type === 'command_execution') {
         normalized.push({
           kind: 'tool',
           participant,
           name: 'command_execution',
           failed: item.exit_code != null && item.exit_code !== 0,
-          input: { command: item.command ?? '' },
-          resultLines: 0,
+          input: { command: item.command ?? '', cwd:item.cwd },
+          ...resultMeta(item.aggregated_output ?? item.output, item.resultLines, Boolean(item.truncated)),
         });
       } else if (item?.type === 'file_change') {
         normalized.push({
@@ -133,11 +158,12 @@ function normalizeEvents(events, format) {
           participant,
           name: item.name ?? item.tool_name,
           input: item.arguments ?? item.tool_input ?? {},
-          failed: item.is_error || item.truncated || item.status === 'failed',
-          resultLines: Number(item.resultLines ?? 0),
+          failed: item.is_error || item.status === 'failed',
+          ...resultMeta(item.output, item.resultLines, Boolean(item.truncated)),
         });
       }
     }
+    for (const participant of pending) normalized.push({kind:'usage',participant});
     return normalized;
   }
 
@@ -152,9 +178,9 @@ function normalizeEvents(events, format) {
         kind: 'tool',
         participant,
         name: call.name,
-        failed: event.is_error || event.truncated || call.error,
+        failed: event.is_error || call.error,
         input: call.args ?? call.input ?? {},
-        resultLines: Number(call.resultLines ?? event.resultLines ?? 0),
+        ...resultMeta(event.output ?? call.output,call.resultLines ?? event.resultLines,Boolean(event.truncated || call.truncated)),
       });
     }
   }
@@ -167,13 +193,50 @@ export function analyzeTranscript(filePath) {
   const format = detectFormat(events, filePath);
   const actions = normalizeEvents(events, format);
 
-  const participants = Object.create(null);
-  const ensureParticipant = id => {
-    participants[id] ??= { input: 0, cached: 0, uncached: 0, output: 0, toolCalls: 0 };
-    return participants[id];
-  };
-
-  const readState = new Map();
+  const buckets = new Map();
+  const ensure = id => { if (!buckets.has(id)) buckets.set(id,{ rows: [], calls: 0 }); return buckets.get(id); };
+  const readState = new Map(), earlier = new Map();
+  const reads = { requests:0, confirmed:0, missingExtent:0, failed:0, truncated:0, unknownShell:0, unknownTools:0,
+    partialOverlaps:0, sameEpochOverlapLines:0, priorEpochOverlapLines:0, contextBoundaries:0, invalidations:0,
+    observedResultBytes:null, readsWithByteCounts:0 };
+  function invalidate(paths) {
+    reads.invalidations++;
+    for (const map of [readState,earlier]) for (const key of map.keys()) {
+      const file = JSON.parse(key)[1];
+      if (!paths?.length || paths.some(path => path === file || (isAbsolute(path) !== isAbsolute(file) && basename(path) === basename(file)))) map.delete(key);
+    }
+  }
+  function countRead(action, path, input) {
+    reads.requests++;
+    if (action.failed) { reads.failed++; return; }
+    if (action.truncated) { reads.truncated++; return; }
+    if (count(action.resultLines) === null) { reads.missingExtent++; return; }
+    const range = requestedRange(input);
+    const [start,end] = range ?? [1,Number.MAX_SAFE_INTEGER];
+    if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || start < 1 || end < start || action.resultLines > end - start + 1) { reads.missingExtent++; return; }
+    reads.confirmed++; filesRead.add(path);
+    if (action.bytes != null) {
+      reads.readsWithByteCounts++;
+      reads.observedResultBytes = (reads.observedResultBytes ?? 0) + action.bytes;
+    }
+    if (basename(path) === 'SKILL.md') {
+      const skill = basename(dirname(path)); loadedSkills.add(skill); skills.set(skill,(skills.get(skill) ?? 0)+1);
+    }
+    if (!range && action.resultLines > 300) unboundedReads++;
+    if (!action.resultLines) return;
+    const key = JSON.stringify([action.participant,path]);
+    const delivered = [start,start+action.resultLines-1];
+    const previous = readState.get(key) ?? [];
+    const length = rs => rs.reduce((n,[a,b]) => n+b-a+1, 0);
+    const novel = missingRanges(previous,delivered);
+    const overlap = action.resultLines - length(novel);
+    if (overlap === action.resultLines) duplicateReads++;
+    else if (overlap) reads.partialOverlaps++;
+    reads.sameEpochOverlapLines += overlap;
+    const old = earlier.get(key) ?? [];
+    for (const span of novel) reads.priorEpochOverlapLines += length([span])-length(missingRanges(old,span));
+    readState.set(key,mergeRanges(previous,delivered));
+  }
   const loadedSkills = new Set();
   let duplicateReads = 0;
   let unboundedReads = 0;
@@ -190,50 +253,39 @@ export function analyzeTranscript(filePath) {
   for (const action of actions) {
     if (action.kind === 'compact') {
       for (const key of readState.keys()) {
-        if (JSON.parse(key)[0] === action.participant) readState.delete(key);
+        if (JSON.parse(key)[0] === action.participant) {
+          earlier.set(key,readState.get(key).reduce(mergeRanges,earlier.get(key) ?? [])); readState.delete(key);
+        }
       }
+      reads.contextBoundaries++;
       lastChecks.delete(action.participant);
       lastCommands.delete(action.participant);
       continue;
     }
-    const p = ensureParticipant(action.participant);
+    const p = ensure(action.participant);
     if (action.kind === 'usage') {
-      addTokens(p, action.usage, format);
+      p.rows.push(counters(action.usage, format));
       continue;
     }
-    p.toolCalls += 1;
+    p.calls++;
     if (action.failed) failedCalls += 1;
     const input = action.input ?? {};
     const targetPath = input.file_path ?? input.path ?? input.Path ?? input.target_file;
 
     if (readToolNames.has(action.name) && typeof targetPath === 'string' && targetPath) {
-      if (action.failed) continue;
-      filesRead.add(targetPath);
-      if (basename(targetPath) === 'SKILL.md') {
-        const skill = basename(dirname(targetPath));
-        loadedSkills.add(skill);
-        skills.set(skill, (skills.get(skill) ?? 0) + 1);
-      }
-      const range = requestedRange(input);
-      if (!range && (action.resultLines > 300 || Number(input.lines ?? 0) > 300)) {
-        unboundedReads += 1;
-      }
-      const key = JSON.stringify([action.participant, targetPath]);
-      const prevRanges = readState.get(key) ?? [];
-      const [start, end] = range ?? [1, Number.MAX_SAFE_INTEGER];
-      const delivered = [start, action.resultLines ? Math.min(end, start + action.resultLines - 1) : end];
-      if (!missingRanges(prevRanges, delivered).length) duplicateReads += 1;
-      readState.set(key, mergeRanges(prevRanges, delivered));
+      countRead(action,fileKey(input.cwd,targetPath),input);
     } else if (editToolNames.has(action.name)) {
       const changed = targetPath ? [targetPath] : input.changes?.map(c => c.path).filter(Boolean);
-      for (const key of readState.keys()) {
-        if (!changed?.length || changed.includes(JSON.parse(key)[1])) readState.delete(key);
-      }
+      invalidate(changed?.map(path=>fileKey(input.cwd,path)));
       for (const file of changed ?? []) if (/\.md$/i.test(file) && !file.includes('.agent/')) editedDocs.add(file);
       lastChecks.clear();
       lastCommands.clear();
     } else if (commandToolNames.has(action.name)) {
-      const cmd = String(input.command ?? input.CommandLine ?? '').trim();
+      const raw = input.command ?? input.CommandLine;
+      const cmd = String(raw ?? '').trim();
+      const target = shellRead(raw);
+      if (target) countRead(action,fileKey(input.cwd,target.path),target.range ?? {});
+      else { reads.unknownShell++; invalidate(); }
       const previous = lastCommands.get(action.participant);
       if (cmd && previous?.cmd === cmd) {
         repeatedCommands++;
@@ -245,19 +297,25 @@ export function analyzeTranscript(filePath) {
         if (lastChecks.get(action.participant) === cmd) redundantChecks += 1;
         else lastChecks.set(action.participant, cmd);
       }
-    }
+    } else { reads.unknownTools++; invalidate(); }
   }
 
-  const total = { input: 0, cached: 0, uncached: 0, output: 0, toolCalls: 0 };
-  for (const stats of Object.values(participants)) {
-    total.input += stats.input;
-    total.cached += stats.cached;
-    total.uncached += stats.uncached;
-    total.output += stats.output;
-    total.toolCalls += stats.toolCalls;
+  const participants=Object.create(null), all=[];
+  let calls=0;
+  for (const [id,{rows,calls:n}] of buckets) {
+    // Tool calls with no usage cannot be counted as free; likewise a missing turn record.
+    if (!rows.length) rows.push(counters(null,format));
+    const {tokens,knownSubtotal}=summarize(rows);
+    participants[id] = { ...tokens, toolCalls: n, knownSubtotal };
+    calls += n;
+    for (const row of rows) all.push(row);
   }
-
+  const {tokens:total,knownSubtotal}=summarize(all); total.toolCalls=calls;
   return {
+    knownSubtotal,
+    usageCoverage: { scope: 'recognized logged participants and usage units only', units: all.length,
+      unitsWithField: Object.fromEntries(fields.map(field => [field, all.filter(row => row[field] !== null).length])) },
+    readCoverage: reads,
     observations: {
       distinctReadFiles: filesRead.size, editedDocuments: editedDocs.size, failedCalls,
       repeatedCommands, failureLoops, repeatedSkillReads: [...skills.values()].reduce((n, count) => n + count - 1, 0),

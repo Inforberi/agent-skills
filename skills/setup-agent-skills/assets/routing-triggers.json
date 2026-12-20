@@ -3,7 +3,7 @@
   "queryTriggers": [
     {"key":"task:composition","terms":["react composition","композиция react","compound components"]},
     {"key":"task:browser-check","terms":["визуальная проверка","проверь в браузере","browser check"]},
-    {"key":"task:visual-assets","terms":["создай изображ","сгенерируй изображ","нарисуй","сгенерируй картин","подготовь изображ","отредактируй изображ","сгенерируй фото","обработай фото","иллюстраци","прозрачный фон","убери фон","imagegen","generate image","edit image","remove background"]},
+    {"key":"task:visual-assets","terms":["создай изображ","сгенерируй изображ","нарисуй","сгенерируй картин","подготовь изображ","отредактируй изображ","сгенерируй фото","обработай фото","смени фон фото","замени фон фото","иллюстраци","прозрачный фон","убери фон","imagegen","generate image","edit image","remove background"]},
     {"key":"task:figma-create","terms":["макет в figma","создай в figma","design in figma","create figma"]},
     {"key":"task:figma-library","terms":["библиотеку в figma","библиотеку компонентов в figma","figma library"]},
     {"key":"task:figma-prototype","terms":["прототип в figma","figma prototype"]},
