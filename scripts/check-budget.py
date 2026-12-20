@@ -59,6 +59,15 @@ SCENARIOS |= {
     "specs": (1460, [*DELIVER, "skills/deliver-feature/references/specs.md"]),
     "long-work": (1235, [*DELIVER, "skills/deliver-feature/references/long-work.md"]),
 }
+# Additional opt-in paths. Each models a distinct request, not the entire catalogue.
+# Retain the historical coding ceilings above.
+SCENARIOS |= {
+    "universal-task": (950, [CORE, "skills/solve-task/SKILL.md"]),
+    "photo-edit": (1200, [CORE, "skills/visual-assets/SKILL.md", "skills/visual-assets/references/protected-region.md"]),
+    "geometry-3d": (950, [CORE, "skills/geometry-3d/SKILL.md"]),
+    "research-evidence": (950, [CORE, "skills/research-evidence/SKILL.md"]),
+    "document-data": (950, [CORE, "skills/document-data/SKILL.md"]),
+}
 TOTAL_LIMITS = {"design-to-code": 11554}
 
 

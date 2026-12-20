@@ -91,15 +91,25 @@ function readActiveTaskState(root, currentBranch) {
   if (branchMatch && currentBranch && branchMatch[1] !== currentBranch) {
     return null;
   }
-  const trimmed = raw.trim().split(/\r?\n/).slice(0, 25).join('\n').slice(0, 1200);
-  return trimmed || null;
+  const lines = raw.trim().split(/\r?\n/).filter(Boolean);
+  // A long narrative must not evict the decision the next session should act on.
+  const key = /^\s*(?:[-*]\s*)?(NEXT(?:\s+(?:STEP|ACTION))?|следующий\s+шаг|далее|GOAL|цель|CHECKS?|проверки?|BLOCKER|блокер)\s*:/i;
+  const priority = lines.filter(line => key.test(line)).sort((a, b) => {
+    const next = line => /^(?:next|следующий|далее)/i.test(key.exec(line)[1]);
+    return Number(next(b)) - Number(next(a));
+  });
+  const selected = [...new Set([...priority, ...lines.slice(-2), ...lines.slice(0, 25)])];
+  return selected.slice(0, 25).map(line => line.length > 360 ? line.slice(0, 359) + '…' : line).join('\n').slice(0, 1200) || null;
 }
 
 function formatRecoverySummary(snapshot, taskState) {
   const parts = [];
-  if (snapshot.branch) parts.push(`Ветка: ${snapshot.branch}`);
-  if (snapshot.dirtyFiles.length) parts.push(`Изменения в рабочей копии:\n${snapshot.dirtyFiles.join('\n')}`);
   if (taskState) parts.push(`Состояние задачи (.agent/task-state.md):\n${taskState}`);
+  if (snapshot.branch) parts.push(`Ветка: ${snapshot.branch.slice(0, 160)}`);
+  if (snapshot.dirtyFiles.length) {
+    const dirty = snapshot.dirtyFiles.join('\n');
+    parts.push('Изменения в рабочей копии:\n' + (dirty.length > 540 ? dirty.slice(0, 539) + '…' : dirty));
+  }
   return parts.join('\n');
 }
 
@@ -315,14 +325,14 @@ function main() {
     const taskState = readActiveTaskState(root, snapshot.branch);
     const detector = fileURLToPath(new URL('./detect-stack.mjs', import.meta.url));
     const result = spawnSync(process.execPath, [detector, '--write', cwd], { ...commandOptions, cwd: root });
-    if (result.status !== 0) throw new Error(result.error?.message ?? result.stderr.trim());
-    let summary = result.stdout.trimEnd().slice(0, 1200);
-    if (input.source === 'compact') {
-      const recovery = formatRecoverySummary(snapshot, taskState);
-      if (recovery) summary += `\nВосстановление после сжатия:\n${recovery}`;
-    } else {
+    const compact = input.source === 'compact';
+    const recovery = compact ? formatRecoverySummary(snapshot, taskState) : '';
+    if (result.status !== 0 && !recovery) throw new Error(result.error?.message ?? result.stderr.trim());
+    const stack = result.status === 0 ? result.stdout.trimEnd().slice(0, 1200) : 'Сводка стека недоступна.';
+    if (!compact) {
       try { unlinkSync(join(root, '.agent', stateName('compact-snapshot', input))); } catch (error) { if (error.code !== 'ENOENT') throw error; }
     }
+    const summary = recovery ? `Восстановление после сжатия:\n${recovery}\n${stack}` : stack;
     context(input.hook_event_name, summary.slice(0, 2400));
     return;
   }

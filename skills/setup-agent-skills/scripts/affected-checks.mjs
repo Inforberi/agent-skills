@@ -41,16 +41,30 @@ function jsRunner(root, pkgDir) {
 function goTargets(moduleDir, dirs) {
   const list = run('go', ['list', '-f', '{{.ImportPath}}\t{{.Dir}}\t{{join .Imports ","}},{{join .TestImports ","}},{{join .XTestImports ","}}', './...'], moduleDir);
   const rel = dir => dir === moduleDir ? '.' : './' + relative(moduleDir, dir).split(sep).join('/');
-  const direct = [...dirs].map(rel);
-  if (list.status !== 0) return { packages: direct, note: 'go list недоступен: зависимые пакеты не учтены' };
+  if (list.status !== 0) return { packages: ['./...'], note: 'go list недоступен: проверяется весь модуль' };
   const rows = list.stdout.trim().split('\n').filter(Boolean).map(line => {
     const [importPath, dir, imports] = line.split('\t');
     return { importPath, dir, imports: new Set(imports.split(',').filter(Boolean)) };
   });
-  const changed = new Set(rows.filter(row => dirs.has(row.dir)).map(row => row.importPath));
-  const dependents = rows.filter(row => !changed.has(row.importPath) && [...changed].some(path => row.imports.has(path)));
-  if (dependents.length > 20) return { packages: ['./...'], note: `${dependents.length} зависимых пакетов: проверяется весь модуль` };
-  return { packages: [...new Set([...direct, ...dependents.map(row => rel(row.dir))])].sort() };
+  return dependentGoPackages(rows, dirs, rel);
+}
+
+// The graph contains production and test imports within one resolved Go module.
+export function dependentGoPackages(rows, dirs, rel) {
+  const consumers = new Map(), changed = new Set(dirs);
+  for (const row of rows) for (const dependency of row.imports) {
+    if (!consumers.has(dependency)) consumers.set(dependency, []);
+    consumers.get(dependency).push(row);
+  }
+  const queue = rows.filter(row => dirs.has(row.dir));
+  if (queue.length !== dirs.size) return { packages: ['./...'], note: 'Неполный граф Go: проверяется весь модуль' };
+  for (const row of queue) for (const consumer of consumers.get(row.importPath) ?? []) {
+    if (changed.has(consumer.dir)) continue;
+    changed.add(consumer.dir);
+    if (changed.size - dirs.size > 20) return { packages: ['./...'], note: 'Более 20 зависимых пакетов: проверяется весь модуль' };
+    queue.push(consumer);
+  }
+  return { packages: [...changed].map(rel).sort() };
 }
 
 function pythonTests(root, projectDir, files, tracked) {
@@ -78,6 +92,10 @@ function fullChecks(root, paths, result) {
   }
   const modules = new Map(JSON.parse(scan.stdout).modules.map(m => [m.path, m]));
   const selected = new Set();
+  for (const module of modules.values()) if (module.unresolvedCI?.length) {
+    result.incomplete = true;
+    result.notes.push('Не определены все проверки CI: ' + module.unresolvedCI.join(', '));
+  }
   for (const file of paths) {
     let dir = dirname(file);
     while (!modules.has(dir) && dir !== '.') dir = dirname(dir);
@@ -103,14 +121,23 @@ function fullChecks(root, paths, result) {
   }
   if (paths.some(file => /^(?:pnpm-lock\.yaml|yarn\.lock|package-lock\.json|bun\.lockb?|go\.work|Cargo\.lock|\.github\/workflows\/)/.test(file))) {
     result.notes.push('Общий вход: проверь область влияния по графу проекта и CI.');
-    if (!modules.get('.')?.checks.length) result.incomplete = true;
+    const rootModule = modules.get('.');
+    if (!rootModule?.checks.length) result.incomplete = true;
+    // A package-local lint is not evidence for consumers of a workspace-wide input.
+    // An explicitly declared root aggregate is authoritative; otherwise conservatively check each module.
+    if (!rootModule?.declaredChecks?.some(cmd => / (?:check|ci|verify)(?::all)?$/.test(cmd))) {
+      for (const [dir, mod] of modules) if (mod.checks.length || Object.keys(mod.stacks).length) selected.add(dir);
+    }
   }
   const full = [];
   for (const [cwd, module] of modules) {
     const commands = new Set(module.declaredChecks ?? []);
     if (selected.has(cwd)) {
       if (!module.checks.length) result.incomplete = true;
-      else commands.add(module.checks[0]);
+      else if (!commands.size) {
+        for (const command of module.checks) commands.add(command);
+        if (module.inferredPythonRunner) result.incomplete = true;
+      }
     } else if (cwd !== '.' && !paths.some(file => file.startsWith(cwd + '/'))) continue;
     for (const command of commands) full.push({ cwd, command });
   }
@@ -156,8 +183,7 @@ export function plan(root, paths, { targets = true } = {}) {
     const cwd = relative(root, dir).split(sep).join('/') || '.';
     const local = files.map(file => relative(dir, join(root, file)).split(sep).join('/'));
     if (kind === 'go') {
-      const dirs = new Set(files.filter(file => existsSync(join(root, file))).map(file => dirname(join(root, file))));
-      if (!dirs.size) { result.notes.push(`${cwd}: удалены только Go-файлы, нужен полный прогон модуля`); continue; }
+      const dirs = new Set(files.map(file => dirname(join(root, file))));
       const { packages, note } = goTargets(dir, dirs);
       result.targeted.push({ cwd, command: `go test ${packages.map(shellQuote).join(' ')}` });
       if (note) result.notes.push(`${cwd}: ${note}`);

@@ -47,13 +47,27 @@ function readEntries(file) {
   return entries(JSON.parse(readFileSync(file, 'utf8')));
 }
 
-function projectLockPath() {
-  const file = realpathSync(lockFile);
-  const path = relative(realpathSync(process.cwd()), file);
+function projectLockPath(directory = process.cwd()) {
+  const file = realpathSync(join(directory, lockFile));
+  const path = relative(realpathSync(directory), file);
   if (isAbsolute(path) || path === '..' || path.startsWith('..' + sep)) {
     throw new Error('skills.lock must resolve inside the project');
   }
   return file;
+}
+
+// Consult without a Git executable. A standalone cwd can supply its own lock; only
+// inherit an ancestor lock when a repository marker establishes the boundary.
+function taskLockPath() {
+  const cwd = realpathSync(process.cwd());
+  const present = path => lstatSync(path, { throwIfNoEntry: false }) !== undefined;
+  if (present(join(cwd, lockFile))) return projectLockPath(cwd);
+  let nearest;
+  for (let dir = cwd;; dir = dirname(dir)) {
+    if (!nearest && present(join(dir, lockFile))) nearest = dir;
+    if (present(join(dir, '.git'))) return nearest ? projectLockPath(nearest) : seed;
+    if (dirname(dir) === dir) return seed;
+  }
 }
 
 function writeLockAtomic(file, lock, mode) {
@@ -225,17 +239,64 @@ function matchesTerm(queryText, term) {
   return queryText.includes(lower);
 }
 
+// Universal routing is opt-in. Unlike legacy --query, ambient stack hints cannot turn an
+// unrelated request into project work. Hints are editable, bilingual and never run tools.
+function classifyTask(text, requested) {
+  const hints = JSON.parse(readFileSync(new URL('../assets/capabilities.json', import.meta.url), 'utf8'));
+  const modes = new Map(hints.intents.map(rule => [rule.id, rule]));
+  modes.set('direct', { id: 'direct' });
+  if (requested !== undefined && !modes.has(requested)) throw new Error('Unknown --intent: ' + requested);
+  // A unicode word boundary avoids "edit" inside "credit" and supports Cyrillic stems.
+  const word = pattern => new RegExp(String.raw`(?<![\p{L}\p{N}_])(?:${pattern})`, 'iu');
+  const normal = text.normalize('NFKC').toLowerCase().replace(/\s+/gu, ' ').trim();
+  if (!normal) throw new Error('--task requires non-empty text');
+  const clauses = normal.split(/\s*(?:[,;!?\n]|\.\s+|\s(?:and|but|а|и)\s)\s*/u)
+    .filter(clause => clause && !new RegExp(hints.negatedStart, 'iu').test(clause));
+  let chosen = requested && modes.get(requested);
+  if (!chosen && !new RegExp(hints.directStart, 'iu').test(normal)) {
+    for (const clause of clauses) {
+      // Prefer the first requested artifact: "image of a website" vs "website for images".
+      const candidates = hints.intents.flatMap(rule => {
+        const phrase = rule.phrases && word(rule.phrases).exec(clause);
+        const action = rule.action && word(rule.action).exec(clause);
+        const target = action && word(rule.target).exec(clause);
+        if (!phrase && !target) {
+          const secondary = rule.contextual && word(rule.contextual.action).test(clause)
+            && word(rule.contextual.context).test(normal);
+          return secondary || (rule.standalone && word(rule.standalone).test(clause))
+            ? [{ rule, at: Infinity }] : [];
+        }
+        return [{ rule, at: Math.min(phrase?.index ?? Infinity, target?.index ?? Infinity) }];
+      });
+      if (candidates.length) {
+        chosen = candidates.sort((a, b) => a.at - b.at)[0].rule;
+        break;
+      }
+    }
+  }
+  chosen ||= modes.get('direct');
+  const keys = chosen.key ? [chosen.key] : [];
+  if (chosen.id === 'code' && clauses.some(c => word(chosen.uiTarget).test(c))) keys.push('concern:ui');
+  return { intent: chosen.id, useProjectContext: chosen.id === 'code', keys, positiveQuery: clauses.join('; ') };
+}
+
 function routeSkills(approved, args, values) {
-  const changedArgKeys = values['changed-key'] ?? [];
+  let changedArgKeys = values['changed-key'] ?? [];
   if (args.some(key => !stackKey.test(key)) || changedArgKeys.some(key => !stackKey.test(key))) {
     throw new Error('Invalid routing key');
   }
+  if (values.task !== undefined && values.query !== undefined) throw new Error('Choose --task or --query, not both');
+  if (values.intent !== undefined && values.task === undefined) throw new Error('--intent requires --task');
+  const task = values.task === undefined ? null : classifyTask(values.task, values.intent);
+  if (task && !task.useProjectContext) { args = []; changedArgKeys = []; }
   const routingConfig = JSON.parse(readFileSync(triggersFile, 'utf8'));
-  const queryText = (values.query ?? '').toLowerCase();
-  const inferredKeys = [];
+  const queryText = task ? ((task.useProjectContext || task.intent === 'design') ? task.positiveQuery : '') : (values.query ?? '').toLowerCase();
+  const inferredKeys = [...(task?.keys ?? [])];
 
   if (queryText) {
     for (const rule of routingConfig.queryTriggers ?? []) {
+      // A software request about image handling is not an image-generation request.
+      if (task?.intent === 'code' && rule.key === 'task:visual-assets') continue;
       if (rule.terms.some(term => matchesTerm(queryText, term))) {
         inferredKeys.push(rule.key);
       }
@@ -339,6 +400,7 @@ function routeSkills(approved, args, values) {
   });
 
   console.log(JSON.stringify({
+    ...(task ? { intent: task.intent, useProjectContext: task.useProjectContext } : {}),
     skills: selected.map(s => s.name),
     allMatched: allMatchedNames,
     deferredSkills,
@@ -510,6 +572,8 @@ function main() {
       loaded: { type: 'string', multiple: true },
       'dry-run': { type: 'boolean' },
       query: { type: 'string' },
+      task: { type: 'string' },
+      intent: { type: 'string' },
       'changed-key': { type: 'string', multiple: true },
       detail: { type: 'boolean' },
       limit: { type: 'string' },
@@ -535,7 +599,9 @@ function main() {
     }
     mergeDefaults(defaults);
   } else if (action === 'route') {
-    routeSkills(readEntries(projectLockPath()), args, values);
+    // Standalone consultation is read-only. Never relax the project lock for install/update.
+    const file = values.task !== undefined ? taskLockPath() : projectLockPath();
+    routeSkills(readEntries(file), args, values);
   } else if (action === 'find') {
     findSkills(args, values);
   } else if (action === 'approve') {
@@ -572,7 +638,7 @@ function main() {
   } else if (action === 'validate') {
     readEntries(projectLockPath());
   } else {
-    throw new Error('Usage: skill-lock.mjs init | validate | route [--loaded SKILL] [--query TEXT] [--detail] [KEY...] | find "<query>" | approve ... | install|doctor|update|remove --agent ID [--revision SHA] [--explicit] [--dry-run] [SKILL...]');
+    throw new Error('Usage: skill-lock.mjs init | validate | route [--loaded SKILL] [--query TEXT | --task TEXT [--intent MODE]] [--detail] [KEY...] | find "<query>" | approve ... | install|doctor|update|remove --agent ID [--revision SHA] [--explicit] [--dry-run] [SKILL...]');
   }
 }
 

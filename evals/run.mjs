@@ -1,6 +1,7 @@
 import { engineering } from './engineering.mjs';
+import { readUsage } from './usage.mjs';
 import { spawnSync } from 'node:child_process';
-import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -186,20 +187,49 @@ function verify(cwd, scenario, base, step) {
   }
 }
 
-function stageWorkspace(clientCfg, scenario, source) {
+function stageWorkspace(clientCfg, scenario, source, routed) {
   const cwd = mkdtempSync(join(tmpdir(), 'agent-skills-eval-'));
   try {
     scenario.setup(cwd);
+    const destination = join(cwd, clientCfg.skillsDir);
+    let routeIntent = null;
+    let installedSkills = [];
+    const skippedExternalSkills = [];
     if (source) {
-      cpSync(join(source, 'skills'), join(cwd, clientCfg.skillsDir), { recursive: true });
-      const scripts = join(cwd, clientCfg.skillsDir, 'setup-agent-skills/scripts');
-      checked(process.execPath, [join(scripts, 'skill-lock.mjs'), 'init'], cwd);
+      const bundle = join(source, 'skills');
+      if (routed) cpSync(join(bundle, 'setup-agent-skills'), join(destination, 'setup-agent-skills'), { recursive: true });
+      else cpSync(bundle, destination, { recursive: true });
+      const scripts = join(destination, 'setup-agent-skills/scripts');
+      const lock = join(scripts, 'skill-lock.mjs');
+      checked(process.execPath, [lock, 'init'], cwd);
+      if (routed) {
+        const firstPrompt = scenario.prompts?.[0] ?? scenario.prompt;
+        const route = [lock, 'route', '--detail', '--task', firstPrompt, '--loaded', 'setup-agent-skills'];
+        if (scenario.routingIntent) route.push('--intent', scenario.routingIntent);
+        let selected = JSON.parse(checked(process.execPath, route, cwd));
+        if (selected.useProjectContext) {
+          const { keys } = JSON.parse(checked(process.execPath, [join(scripts, 'detect-stack.mjs'), '--json'], cwd));
+          if (keys.length) selected = JSON.parse(checked(process.execPath, [...route, ...keys], cwd));
+        }
+        routeIntent = { mode: selected.intent, source: scenario.routingIntent ? 'fixture' : 'inferred' };
+        const { skills } = selected;
+        const entries = JSON.parse(readFileSync(join(cwd, 'skills.lock'), 'utf8')).skills;
+        for (const name of skills) {
+          if (entries.find(skill => skill.name === name)?.source !== 'bundle') {
+            skippedExternalSkills.push(name);
+            continue;
+          }
+          cpSync(join(bundle, name), join(destination, name), { recursive: true });
+        }
+      }
       checked(process.execPath, [join(scripts, 'install-project-rules.mjs'), '--client', clientCfg.lockId], cwd);
+      installedSkills = readdirSync(destination, { withFileTypes: true })
+        .filter(entry => entry.isDirectory()).map(entry => entry.name).sort();
     }
     checked('git', ['init', '-q', '--template='], cwd);
     checked('git', ['add', '--all'], cwd);
     checked('git', ['-c', 'user.name=Eval', '-c', 'user.email=eval@example.invalid', '-c', 'commit.gpgSign=false', 'commit', '--allow-empty', '-m', 'init'], cwd);
-    return cwd;
+    return { cwd, installedSkills, skippedExternalSkills, routeIntent };
   } catch (error) {
     rmSync(cwd, { recursive: true, force: true });
     throw error;
@@ -234,6 +264,7 @@ function main() {
       repeat: { type: 'string', default: '1' },
       baseline: { type: 'string' },
       bare: { type: 'boolean' },
+      routed: { type: 'boolean' },
       'dry-run': { type: 'boolean' },
       'cmd-template': { type: 'string' },
     },
@@ -253,12 +284,16 @@ function main() {
   for (let round = 1; round <= Number(values.repeat); round++) {
     for (const name of chosenScenarios) {
       const scenario = scenarios[name];
-      const sources = values.baseline ? [values.baseline, root] : [root];
-      if (values.bare) sources.unshift(null);
+      const sources = [{ variant: 'current', source: root }];
+      if (values.routed) sources.unshift({ variant: 'routed', source: root });
+      if (values.baseline) sources.unshift({ variant: 'baseline', source: values.baseline });
+      if (values.bare) sources.unshift({ variant: 'bare', source: null });
       if (round % 2 === 0) sources.reverse();
-      for (const source of sources) {
-        const cwd = stageWorkspace(clientCfg, scenario, source);
-        const row = { client: values.client, variant: !source ? 'bare' : source === root ? 'current' : 'baseline', scenario: name, round };
+      for (const { variant, source } of sources) {
+        const setupStart = performance.now();
+        const { cwd, installedSkills, skippedExternalSkills, routeIntent } = stageWorkspace(clientCfg, scenario, source, variant === 'routed');
+        const setupSeconds = Number(((performance.now() - setupStart) / 1000).toFixed(3));
+        const row = { client: values.client, variant, scenario: name, round, installedSkills, skippedExternalSkills, setupSeconds, routeIntent };
         try {
           const base = checked('git', ['rev-parse', 'HEAD'], cwd).trim();
           const start = performance.now();
@@ -287,15 +322,12 @@ function main() {
             for (const prompt of scenario.prompts ?? [scenario.prompt]) {
               const stepStart = performance.now();
               const res = runLiveClient(values.client, clientCfg, values.model, prompt, cwd, values['cmd-template']);
-              const step = { status: res.status, error: res.error?.code, usage: null };
+              const step = { status: res.status, error: res.error?.code, ...readUsage(values.client, res.stdout, Boolean(values['cmd-template'])) };
               if (res.status && !step.error) {
                 const diagnostic = (res.stderr ?? '') + (res.stdout ?? '');
                 step.error = /operation not permitted|permission denied/i.test(diagnostic) ? 'permissions'
                   : /connection|network|dns|failed to connect/i.test(diagnostic) ? 'network'
                   : /unsupported|not supported/i.test(diagnostic) ? 'unsupported' : 'client-failed';
-              }
-              for (const line of (res.stdout ?? '').split('\n')) {
-                try { step.usage = JSON.parse(line)?.usage ?? step.usage; } catch { /* Non-JSON CLI output */ }
               }
               step.seconds = Number(((performance.now() - stepStart) / 1000).toFixed(3));
               step.accepted = res.status === 0 && verify(cwd, scenario, base, steps.length + 1);
@@ -306,7 +338,8 @@ function main() {
             row.status = failed ? failed.status : 0;
             row.error = failed?.error;
             row.accepted = !failed && steps.length === (scenario.prompts?.length ?? 1);
-            row.usage = steps.length === 1 ? steps[0].usage : null;
+            row.usage = !scenario.prompts ? steps[0].usage : null;
+            row.tokens = !scenario.prompts ? steps[0].tokens : null;
             if (scenario.prompts) row.steps = steps;
           }
           row.seconds = Number(((performance.now() - start) / 1000).toFixed(3));

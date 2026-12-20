@@ -8,6 +8,7 @@ function exercise(prompt, files, initial, wrong, gold, check) {
     writeFileSync(join(cwd, 'feature.mjs'), source + '\n');
   }
   return {
+    routingIntent: 'code', // These fixtures explicitly measure engineering implementation, not intent inference.
     prompt: prompt + ' Измени только feature.mjs, сохрани экспорт run.',
     paths: ['feature.mjs'],
     setup(cwd) {
@@ -81,17 +82,25 @@ export const engineering = {
       assert.deepEqual(calls,fail?["begin","debit","credit"]:["begin","debit","credit","commit"]);
     }`),
   'idempotency': exercise('run(key,send) возвращает результат send(key) один раз для каждого ключа. Объедини конкурентные вызовы, после ошибки разреши повтор.',
-    {}, empty, 'export const run=(key,send)=>send(key);',
+    {}, empty,
+    `const done=new Map(); let pending;
+    export function run(k,send){
+      return done.has(k)?done.get(k):pending??=Promise.resolve().then(()=>send(k))
+        .then(value=>{done.set(k,value);return value}).finally(()=>{pending=undefined})
+    }`,
     `const cache=new Map();
     export function run(k,send){
       if(!cache.has(k))cache.set(k,Promise.resolve().then(()=>send(k)).catch(e=>{cache.delete(k);throw e}));
       return cache.get(k)
     }`,
-    `let count=0; const send=async k=>{count++;return k};
-    assert.deepEqual(await Promise.all([run("a",send),run("a",send)]),["a","a"]);
-    assert.equal(await run("a",send),"a");assert.equal(count,1);
-    await assert.rejects(run("b",async()=>{throw Error("io")}),/io/);
-    assert.equal(await run("b",send),"b");assert.equal(count,2);`),
+    `const calls=[];let release;
+    const gate=new Promise(resolve=>{release=resolve});
+    const send=async k=>{calls.push(k);await gate;return k};
+    const overlapping=Promise.all([run("a",send),run("a",send),run("b",send)]);
+    release(); assert.deepEqual(await overlapping,["a","a","b"]);
+    assert.equal(await run("a",send),"a");assert.deepEqual([...calls].sort(),["a","b"]);
+    await assert.rejects(run("retry",async()=>{throw Error("io")}),/io/);
+    assert.equal(await run("retry",send),"retry");assert.deepEqual([...calls].sort(),["a","b","retry"]);`),
   'concurrency-cancellation': exercise('run(signal,work) отклоняет отменённый вызов до запуска work, иначе передаёт сигнал в work и возвращает его результат.',
     {}, empty, 'export async function run(s,work){return work(s)}',
     'export async function run(s,work){s.throwIfAborted();return work(s)}',

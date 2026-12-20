@@ -1,6 +1,7 @@
-import { realpathSync, writeFileSync } from 'node:fs';
-import { spawnSync } from 'node:child_process';
-import { relative, resolve, sep } from 'node:path';
+import { closeSync, constants, copyFileSync, ftruncateSync, mkdtempSync, openSync, realpathSync, rmSync, writeSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { spawn } from 'node:child_process';
+import { join, relative, resolve, sep } from 'node:path';
 import { plan } from './affected-checks.mjs';
 import { changedPaths, fingerprint, gitRoot, readAgentJson, writeAgentJson } from './worktree.mjs';
 
@@ -28,7 +29,7 @@ function parseQuietArgs(argv) {
       i += 1;
     } else if (arg === '--timeout') {
       timeout = Number(argv[++i]);
-      if (!Number.isInteger(timeout) || timeout < 100) throw new Error('--timeout must be >= 100 ms');
+      if (!Number.isInteger(timeout) || timeout < 100 || timeout > 2_147_483_647) throw new Error('--timeout must be 100–2147483647 ms');
       i += 1;
     } else if (arg === '--no-record') {
       record = false;
@@ -92,55 +93,122 @@ function recordCheck(before, cwd, command, result) {
   }
 }
 
-function main() {
+// Only the requested tail, a prefix of each current line and the first diagnostic live in memory.
+function outputTail(limit) {
+  const ring = [], pending = ['', ''];
+  let count = 0, first;
+  function line(text) {
+    const item = { n: count++, text: text.replace(/\r$/, '') };
+    ring[item.n % limit] = item;
+    if (!first && /\b(error|fatal|exception|panic|failed|fail)\b/i.test(item.text)) first = item;
+  }
+  return {
+    add(channel, chunk) {
+      const parts = chunk.split('\n');
+      for (let i = 0; i < parts.length; i++) {
+        const part = parts[i], kept = pending[channel];
+        if (kept.length < 601) pending[channel] += part.slice(0, 601 - kept.length);
+        if (i < parts.length - 1) { line(pending[channel]); pending[channel] = ''; }
+      }
+    },
+    end(channel) { if (pending[channel]) line(pending[channel]); },
+    text() {
+      const items = [];
+      for (let i = Math.max(0, count - limit); i < count; i++) items.push(ring[i % limit]);
+      if (limit > 1 && first && first.n < (items[0]?.n ?? 0)) items[0] = first;
+      return items.map(({ text }) => text.length > 600 ? text.slice(0, 599) + '…' : text).join('\n');
+    },
+  };
+}
+
+// A private spool keeps --log failure-only, preserves the existing file, and never buffers an entire build.
+function diagnosticLog(path) {
+  if (!path) return;
+  let dir, fd, size = 0, end = 0, error;
+  try {
+    dir = mkdtempSync(join(tmpdir(), 'quiet-run-'));
+    fd = openSync(join(dir, 'output'), 'wx', 0o600);
+  } catch (e) { error = e; }
+  return {
+    add(text) {
+      if (error) return;
+      try {
+        const chunk = Buffer.from(text);
+        for (let offset = 0; offset < chunk.length;) offset += writeSync(fd, chunk, offset, chunk.length - offset);
+        // Keep the historical log format without a final newline.
+        let last = chunk.length;
+        while (last && [9, 10, 13, 32].includes(chunk[last - 1])) last--;
+        if (last) end = size + last;
+        size += chunk.length;
+      } catch (e) { error = e; }
+    },
+    finish(failed) {
+      try {
+        if (error) throw error;
+        if (failed) ftruncateSync(fd, end);
+        if (failed) {
+          copyFileSync(join(dir, 'output'), path, constants.COPYFILE_EXCL);
+          console.error('log: ' + path);
+        }
+      } catch (e) { if (failed) console.error('log unavailable: ' + e.code); }
+      finally {
+        if (fd !== undefined) closeSync(fd);
+        if (dir) rmSync(dir, { recursive: true, force: true });
+      }
+    },
+  };
+}
+
+async function main() {
   const { tail, timeout, cwd, command, log, record } = parseQuietArgs(process.argv.slice(2));
   const [bin, ...args] = command;
   const before = record && snapshot(cwd);
-  const start = performance.now();
-  const result = spawnSync(bin, args, {
-    cwd,
-    encoding: 'utf8',
-    timeout,
-    maxBuffer: 8 * 1024 * 1024,
+  const start = performance.now(), output = outputTail(tail);
+  const group = process.platform !== 'win32';
+  const child = spawn(bin, args, { cwd, detached: group, stdio: ['ignore', 'pipe', 'pipe'] });
+  const spool = diagnosticLog(log);
+  for (const [channel, stream] of [child.stdout, child.stderr].entries()) {
+    stream.setEncoding('utf8');
+    stream.on('data', chunk => { output.add(channel, chunk); spool?.add(chunk); });
+    stream.on('end', () => output.end(channel));
+  }
+  let error, timedOut = false, interrupted, force;
+  function kill(signal) {
+    if (!child.pid) return;
+    try { if (group) process.kill(-child.pid, signal); else child.kill(signal); }
+    catch (e) { if (e.code !== 'ESRCH') error ??= e; }
+  }
+  function stop(signal) {
+    kill(signal);
+    force ??= setTimeout(() => {
+      kill('SIGKILL');
+      // A detached descendant can retain a pipe after the tracked process group is gone.
+      child.stdout.destroy(); child.stderr.destroy();
+    }, 500);
+  }
+  const interrupt = () => { interrupted = 130; stop('SIGINT'); }, terminate = () => { interrupted = 143; stop('SIGTERM'); };
+  process.on('SIGINT', interrupt); process.on('SIGTERM', terminate);
+  const timer = setTimeout(() => { timedOut = true; stop('SIGTERM'); }, timeout);
+  const result = await new Promise(resolve => {
+    child.once('error', e => { error = e; });
+    child.once('close', (status, signal) => resolve({ status, signal, error: timedOut ? Object.assign(new Error('timeout'), { code: 'ETIMEDOUT' }) : error ?? (interrupted && Object.assign(new Error('interrupted'), { code: 'ECANCELED' })) }));
   });
-  const seconds = ((performance.now() - start) / 1000).toFixed(1);
-  const label = bin;
+  clearTimeout(timer); clearTimeout(force);
+  process.off('SIGINT', interrupt); process.off('SIGTERM', terminate);
+  const seconds = ((performance.now() - start) / 1000).toFixed(1), ok = result.status === 0 && !result.error;
   if (record) recordCheck(before, cwd, command, result);
-
-  if (result.status === 0 && !result.error) {
-    console.log(`ok: ${label} (${seconds}s)`);
-    return;
-  }
-
-  const timedOut = result.error?.code === 'ETIMEDOUT';
+  spool?.finish(!ok);
+  if (ok) { console.log(`ok: ${bin} (${seconds}s)`); return; }
+  if (result.error && !timedOut) output.add(1, result.error.message + '\n');
   const code = timedOut ? 'timeout' : (result.status ?? result.signal ?? result.error?.code ?? 'error');
-  const combined = [result.stdout, result.stderr, result.error && !timedOut ? result.error.message : '']
-    .filter(Boolean)
-    .join('\n')
-    .trimEnd();
-  if (log) {
-    try {
-      writeFileSync(log, combined, { flag: 'wx', mode: 0o600 });
-      console.error('log: ' + log);
-    } catch (error) {
-      console.error('log unavailable: ' + error.code);
-    }
-  }
-  const lines = combined ? combined.split(/\r?\n/) : [];
-  const first = lines.findIndex(line => /\b(error|fatal|exception|panic|failed|fail)\b/i.test(line));
-  const output = lines.slice(-tail);
-  if (first >= 0 && first < lines.length - tail && tail > 1) {
-    output.splice(0, 1, lines[first]);
-  }
-  const snippet = output.map(line => line.length > 600 ? line.slice(0, 599) + '…' : line).join('\n');
-
-  console.error(`fail (${code}, ${seconds}s): ${label}`);
+  console.error(`fail (${code}, ${seconds}s): ${bin}`);
+  const snippet = output.text();
   if (snippet) console.error(snippet);
-  process.exitCode = timedOut ? 124 : (typeof result.status === 'number' && result.status > 0 ? result.status : 1);
+  process.exitCode = timedOut ? 124 : interrupted ?? (result.status > 0 ? result.status : 1);
 }
 
 try {
-  main();
+  await main();
 } catch (error) {
   console.error(`quiet-run: ${error.message}`);
   process.exitCode = 1;

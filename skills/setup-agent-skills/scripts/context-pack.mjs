@@ -143,26 +143,43 @@ function findRelatedTests(root, relFile) {
   return [...candidates].sort();
 }
 
-function findCheckCommand(root, relFiles, explicitCheck) {
-  if (explicitCheck) return explicitCheck;
-  const stackFile = join(root, '.agent', 'stack.json');
-  if (!existsSync(stackFile)) return null;
+// Commands are data, never shell snippets assembled from a module path.
+function findChecks(root, relFiles, explicit) {
+  if (explicit) return { checks: [{ cwd: '.', command: explicit }], missing: 0 };
+  let modules = [];
   try {
-    const stack = JSON.parse(readFileSync(stackFile, 'utf8'));
-    const modules = Array.isArray(stack.modules) ? stack.modules : [];
-    const selected = new Set();
-    for (const rel of relFiles) {
-      const match = modules.filter(mod => mod.path === '.' || rel.startsWith(mod.path + '/'))
-        .sort((a, b) => b.path.length - a.path.length)[0];
-      if (!match?.checks?.length) return null;
-      selected.add(match);
-    }
-    if (selected.size !== 1) return null;
-    const [mod] = selected;
-    return mod.path === '.' ? mod.checks[0] : null;
-  } catch {
-    return null;
+    const stack = JSON.parse(readFileSync(join(root, '.agent', 'stack.json'), 'utf8'));
+    if (Array.isArray(stack.modules)) modules = stack.modules.filter(mod => typeof mod?.path === 'string');
+  } catch { /* Missing or stale snapshots cannot supply a check. */ }
+  const checks = new Map();
+  let missing = 0;
+  for (const file of relFiles) {
+    const mod = modules.filter(m => m.path === '.' || file.startsWith(m.path + '/'))
+      .sort((a, b) => Number(a.path === '.') - Number(b.path === '.') || b.path.length - a.path.length)[0];
+    const command = mod?.checks?.[0];
+    if (typeof command === 'string' && command) checks.set(mod.path, { cwd: mod.path, command });
+    else missing++;
   }
+  return { checks: [...checks.values()], missing };
+}
+
+// Count complete records/lines, not an estimated number of model tokens.
+// Trial serialization includes JSON escaping, non-ASCII, headers and the final LF.
+function emitWithin(maxBytes, units, render) {
+  const size = value => Buffer.byteLength(value, 'utf8') + 1;
+  const full = render(units);
+  if (size(full) <= maxBytes) { console.log(full); return; }
+  let lo = 0;
+  let hi = units;
+  let output = render(0);
+  if (size(output) > maxBytes) throw new Error('Required fields exceed --max-bytes; split targets or increase the budget');
+  while (lo < hi) {
+    const mid = Math.ceil((lo + hi) / 2);
+    const candidate = render(mid);
+    if (size(candidate) <= maxBytes) { lo = mid; output = candidate; }
+    else hi = mid - 1;
+  }
+  console.log(output);
 }
 
 function formatLines(lines, start, end) {
@@ -181,6 +198,7 @@ function main() {
       cwd: { type: 'string' },
       context: { type: 'string', default: '15' },
       'max-lines': { type: 'string', default: '120' },
+      'max-bytes': { type: 'string', default: '16384' },
       json: { type: 'boolean' },
       card: { type: 'boolean' },
       embed: { type: 'boolean' },
@@ -192,13 +210,16 @@ function main() {
   });
 
   if (!positionals.length) {
-    throw new Error('Usage: node context-pack.mjs [--cwd DIR] [--context N] [--max-lines M] [--json] [--card --goal TEXT] <target>...');
+    throw new Error('Usage: node context-pack.mjs [--cwd DIR] [--context N] [--max-lines M] [--max-bytes B] [--json] [--card --goal TEXT] <target>...');
   }
 
   const contextLines = Number(values.context);
   const maxLines = Number(values['max-lines']);
   if (!Number.isInteger(contextLines) || contextLines < 0) throw new Error('--context must be >= 0');
   if (!Number.isInteger(maxLines) || maxLines < 1) throw new Error('--max-lines must be >= 1');
+
+  const maxBytes = Number(values['max-bytes']);
+  if (!Number.isSafeInteger(maxBytes) || maxBytes < 1) throw new Error('--max-bytes must be a positive safe integer');
 
   const baseDir = resolve(values.cwd ?? process.cwd());
   const root = projectRoot(baseDir);
@@ -296,7 +317,8 @@ function main() {
         file: rel,
         kind: 'summary',
         lineCount: lines.length,
-        symbols,
+        symbols: symbols.slice(0, maxLines),
+        ...(symbols.length > maxLines ? { omittedSymbols: symbols.length - maxLines } : {}),
         snippet,
       });
     }
@@ -305,52 +327,68 @@ function main() {
   if (cacheDirty) saveCache(root, cache);
 
   const relatedTests = [...new Set([...relFiles].flatMap(rel => findRelatedTests(root, rel)))].sort();
-  const checkCommand = findCheckCommand(root, [...relFiles], values.check);
-
-  if (values.json) {
-    console.log(JSON.stringify({ root, items, relatedTests, checkCommand, cacheHits }, null, 2));
-    return;
-  }
-
-  if (values.card) {
+  const { checks, missing } = findChecks(root, [...relFiles], values.check);
+  // Keep the legacy string safe to execute from the root; expose nested checks as structured records.
+  const checkCommand = !missing && checks.length === 1 && checks[0].cwd === '.' ? checks[0].command : null;
+  const checkLabel = checks.map(c => c.cwd === '.' ? c.command : `[cwd: ${c.cwd}] ${c.command}`).join('; ')
+    + (missing && checks.length ? `; unknown for ${missing} target file(s)` : '');
+  const isCard = values.card && !values.json;
+  let selected = items;
+  if (isCard) {
     const seen = new Map();
-    const card = items.flatMap(item => {
+    selected = items.flatMap(item => {
       if (!item.start) return [item];
       const ranges = seen.get(item.file) ?? [];
       const next = [item.start, item.end];
       seen.set(item.file, mergeRanges(ranges, next));
       return missingRanges(ranges, next).map(([start, end]) => ({
-        file: item.file, start, end, snippet: values.embed && formatLines(files.get(item.file).lines, start, end),
+        file: item.file, start, end, snippet: values.embed ? formatLines(files.get(item.file).lines, start, end) : '',
       }));
     });
-    const fileSpecs = card.map(item => (item.start ? `${item.file}:${item.start}-${item.end}` : item.file));
-    const linesOut = [
-      `GOAL: ${values.goal ?? '<опишите ожидаемый результат в одну строку>'}`,
-      `CWD: ${root}`,
-      `FILES: ${fileSpecs.join(', ')}`,
-      `CONTRACTS: ${values.contracts ?? '<готовые входы, инварианты и ограничения>'}`,
-      `DO NOT: ${values.forbid ?? 'не читать лишние файлы, не менять код вне FILES'}`,
-      `CHECK: ${checkCommand ?? '<целевая команда проверки>'}`,
-      'REPORT: STATUS / CHANGED / EVIDENCE / BLOCKER (<= 10 строк)',
-    ];
-    if (relatedTests.length) linesOut.push(`RELATED TESTS: ${relatedTests.join(', ')}`);
-    if (values.embed) {
-      linesOut.push('', '--- CONTEXT (встроено; не перечитывай эти диапазоны с диска) ---');
-      for (const item of card) {
-        linesOut.push(`### ${item.file}${item.start ? `:${item.start}-${item.end}` : ` (${item.lineCount} lines, signatures)`}`);
-        linesOut.push(item.snippet);
-      }
+  }
+  const label = item => item.start ? `${item.file}:${item.start}-${item.end}` : item.file;
+  const cardHeader = isCard ? [
+    `GOAL: ${values.goal ?? '<опишите ожидаемый результат в одну строку>'}`,
+    `CWD: ${root}`, `FILES: ${selected.map(label).join(', ')}`,
+    `CONTRACTS: ${values.contracts ?? '<готовые входы, инварианты и ограничения>'}`,
+    `DO NOT: ${values.forbid ?? 'не читать лишние файлы, не менять код вне FILES'}`,
+    `CHECK: ${checkLabel || '<целевая команда проверки>'}`,
+    'REPORT: STATUS / CHANGED / EVIDENCE / BLOCKER (<= 10 строк)',
+  ] : [];
+  const groups = isCard && !values.embed ? [] : selected.map(item => ({ item, rows: item.snippet.split('\n') }));
+  const units = groups.reduce((n, g) => n + 1 + g.rows.length, relatedTests.length);
+  const clipped = groups.reduce((n, g) => n + (g.item.omittedSymbols ?? 0), 0);
+  emitWithin(maxBytes, units, count => {
+    let left = count;
+    const shown = [];
+    for (const { item, rows } of groups) {
+      if (left-- <= 0) break;
+      const n = Math.min(left, rows.length);
+      left -= n;
+      shown.push({
+        ...item, snippet: rows.slice(0, n).join('\n'),
+        ...(item.symbols ? { symbols: item.symbols.slice(0, n) } : {}),
+        ...(n < rows.length ? { omittedLines: rows.length - n } : {}),
+      });
     }
-    console.log(linesOut.join('\n'));
-    return;
-  }
+    const tests = relatedTests.slice(0, Math.max(left, 0));
+    const omitted = units - count; // optional target headers, snippet lines and related test paths
+    if (values.json) return JSON.stringify({
+      root, items: shown, relatedTests: tests, checkCommand, checks, uncheckedFiles: missing, cacheHits,
+      ...(omitted ? { omitted } : {}),
+    });
+    const output = [...cardHeader];
+    if (isCard && values.embed && shown.length) output.push('', '--- CONTEXT (не перечитывай показанные строки с диска) ---');
+    for (const item of shown) {
+      const header = item.start ? label(item) : `${item.file} (${item.lineCount} lines${isCard ? ', signatures' : ''})`;
+      output.push(isCard ? '### ' + header : '=== ' + header + ' ===', item.snippet);
+    }
+    if (tests.length) output.push(`RELATED TESTS: ${tests.join(', ')}`);
+    if (!isCard && checkLabel) output.push('CHECK: ' + checkLabel);
+    if (omitted || clipped) output.push(`OMITTED: ${omitted} output records; ${clipped} symbols above --max-lines. Narrow targets or raise limits.`);
+    return output.join('\n');
+  });
 
-  for (const item of items) {
-    console.log(`=== ${item.file}${item.start ? `:${item.start}-${item.end}` : ` (${item.lineCount} lines)`} ===`);
-    console.log(item.snippet);
-  }
-  if (relatedTests.length) console.log(`RELATED TESTS: ${relatedTests.join(', ')}`);
-  if (checkCommand) console.log(`CHECK: ${checkCommand}`);
 }
 
 try {
