@@ -156,3 +156,50 @@ test('writing and science references do not bypass the approved lock or reread s
   assert.deepEqual(route('Write an article', '--loaded', 'professional-writing', '--loaded', a.profileRefs[0]).profileRefs, []);
   assert.deepEqual(route('Review this scientific study', '--loaded', 'research-evidence').profileRefs, ['skills/research-evidence/references/science.md']);
 });
+
+test('only explicit interface motion or interaction polish gets the bundled reference', t => {
+  const { cwd, route } = fixture(t);
+  const motion = 'skills/product-ui/references/motion.md';
+  for (const q of [
+    'Добавь плавную анимацию открытия модального окна', 'Добавь анимацию кнопки',
+    'Улучши микровзаимодействия в существующем интерфейсе', 'Проверь UX полировку сайта',
+    'Polish existing UI animations', 'Make dropdown transition interruptible',
+    'Исправь анимацию в CSS', 'Improve CSS transitions', 'Audit motion on the checkout page',
+  ]) {
+    const d = route(q);
+    assert.equal(d.intent, 'code', q);
+    assert.deepEqual(d.skills, ['product-ui'], q);
+    assert.deepEqual(d.profileRefs, [motion], q);
+    assert.deepEqual(d.integrations, [], q);
+    assert.deepEqual(d.suggestedFinds, [], q);
+  }
+  for (const q of [
+    'Создай экран настроек', 'Create a UI without animations', 'Не добавляй анимацию кнопки',
+    'Fix backend logs mentioning button animation', 'Fix the CSS animation parser',
+    'Build an animation app', 'Create an animation website',
+    'Animate the button in the video', 'Сгенерируй анимацию персонажа для сайта',
+    'Create a mockup in Figma', 'Write an article about modal transitions',
+    'Напиши текст кнопок для настройки анимации', 'Translate “add UI motion”',
+    'Исправь обработчик API, затем добавь анимацию кнопки',
+  ]) {
+    const d = route(q);
+    assert.ok(!d.profileRefs.includes(motion), q);
+    assert.ok(!d.integrations.includes('improve-animations'), q);
+  }
+  assert.deepEqual(readdirSync(cwd), []);
+});
+test('motion respects explicit intent, owner selection, loaded references and required companions', t => {
+  const { route } = fixture(t);
+  const q = 'Добавь анимацию кнопки', motion = 'skills/product-ui/references/motion.md';
+  assert.deepEqual(route(q, '--intent', 'direct').profileRefs, []);
+  const loaded = route(q, '--loaded', 'product-ui');
+  assert.deepEqual(loaded.skills, []);
+  assert.deepEqual(loaded.profileRefs, [motion]);
+  assert.deepEqual(route(q, '--loaded', 'product-ui', '--loaded', motion).profileRefs, []);
+  const deferred = route(q, '--changed-key', 'framework:nextjs', '--limit', '1');
+  assert.ok(deferred.deferredSkills.includes('product-ui'));
+  assert.deepEqual(deferred.profileRefs, []);
+  const design = route(q + ' по макету Figma');
+  assert.deepEqual(design.skills, ['product-ui', 'build-from-design', 'unslop']);
+  assert.deepEqual(design.profileRefs, [motion]);
+});
