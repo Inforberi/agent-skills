@@ -1,7 +1,7 @@
 """Compare static routing on two trusted snapshots; never invokes a model CLI.
 
-Print JSONL, one record per fixed task. Preset stack hints are provided identically
-to both versions. Token counts are separate o200k_base counts of local files,
+Print JSONL, one record per fixed task or requested real checkout mode. Fixed
+tasks use identical preset hints; real mode compares each version’s detector. Token counts are separate o200k_base counts of local files,
 not measured session context, answer quality, billing or tool calls.
 """
 import argparse
@@ -34,13 +34,18 @@ CASES = [
 DESCRIPTION = re.compile(r"^description:[ \t]*(.*(?:\n[ \t]+[^\n]+)*)", re.M)
 
 
-def run_router(root, prompt, keys):
+def run_router(root, prompt, keys, *, cwd=None, intent=None, scoped=False):
     universal = (root / f"skills/{SETUP}/assets/capabilities.json").is_file()
     flag = "--task" if universal else "--query"
-    command = ["node", str(root / SCRIPT), "route", flag, prompt, "--detail", *keys]
+    command = ["node", str(root / SCRIPT), "route", flag, prompt, "--detail"]
+    if intent:
+        if not universal:
+            raise ValueError("Intent override requires a universal router")
+        command += ["--intent", intent]
+    command += ([arg for key in keys for arg in ("--changed-key", key)] if scoped else keys)
     start = time.perf_counter()
     # Only the version's checked-in deterministic selector, never install or run agents.
-    raw = subprocess.run(command, cwd=root, check=True, stdout=subprocess.PIPE, timeout=20).stdout
+    raw = subprocess.run(command, cwd=cwd or root, check=True, stdout=subprocess.PIPE, timeout=20).stdout
     return raw, (time.perf_counter() - start) * 1000
 
 
@@ -62,10 +67,26 @@ def measure_files(root, raw, tokens):
         return tokens("name: " + name + "\n" + descriptor.group())
 
     core = tokens((root / CORE).read_text(encoding="utf-8"))
+    # Optional reference bodies (when selected) are separate from SKILL.md metrics.
+    refs = decision.get("profileRefs", [])
+    ref_tokens = 0
+    for ref in dict.fromkeys(refs):
+        if not re.fullmatch(r"skills/[a-z0-9-]+/references/[a-z0-9-]+\.md", ref):
+            raise ValueError(f"Unexpected reference path: {ref}")
+        target = (root / ref).resolve()
+        if not target.is_relative_to((root / "skills").resolve()):
+            raise ValueError(f"Reference outside snapshot: {ref}")
+        ref_tokens += tokens(target.read_text(encoding="utf-8"))
+    booklet_tokens = core + sum(tokens(text(name)) for name in local)
     return {
         "intent": decision.get("intent", "legacy"),
+        "context_level": decision.get("contextLevel"),
+        "use_project_context": decision.get("useProjectContext"),
         "skills": selected,
-        "routed_booklet_tokens": core + sum(tokens(text(name)) for name in local),
+        "routed_booklet_tokens": booklet_tokens,
+        "routed_reference_tokens": ref_tokens,
+        "routed_total_static_tokens": booklet_tokens + ref_tokens,
+        "profile_refs": refs,
         "installed_meta_core_tokens": core + sum(metadata(name) for name in sorted({SETUP, *local})),
         "report_tokens": tokens(raw.decode()),
         "report_bytes": len(raw),
@@ -73,27 +94,56 @@ def measure_files(root, raw, tokens):
     }
 
 
+def detect_keys(root, project, focus=None):
+    command = ["node", str(root / f"skills/{SETUP}/scripts/detect-stack.mjs"), "--json"]
+    if focus:
+        command.append(focus)
+    raw = subprocess.run(command, cwd=project, check=True, stdout=subprocess.PIPE, timeout=30).stdout
+    decision = json.loads(raw)
+    return decision["keys"]
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("baseline", type=Path)
     parser.add_argument("candidate", type=Path)
     parser.add_argument("--repeat", type=int, default=7)
+    parser.add_argument("--project", type=Path, help="real checkout; never modified")
+    parser.add_argument("--task", help="request for real checkout")
+    parser.add_argument("--focus", help="relative source file or module for a scoped detector run")
+    parser.add_argument("--forced-code", action="store_true", help="also measure explicit code override")
     args = parser.parse_args()
     if not 1 <= args.repeat <= 30:
         parser.error("--repeat must be 1..30")
+    if bool(args.project) != bool(args.task) or ((args.focus or args.forced_code) and not args.project):
+        parser.error("--project and --task are paired; --focus/--forced-code require both")
+    project = args.project.resolve() if args.project else None
+    if project and not project.is_dir():
+        parser.error("--project must be a directory")
+    if args.focus and (Path(args.focus).is_absolute() or not (project / args.focus).resolve().is_relative_to(project) or not (project / args.focus).exists()):
+        parser.error("--focus must be an existing relative path inside --project")
     roots = {"base": args.baseline.resolve(), "pr": args.candidate.resolve()}
     encoding = tiktoken.get_encoding("o200k_base")
 
     def tokens(text):
         return len(encoding.encode_ordinary(text))
 
-    for case, prompt, keys in CASES:
+    cases = [(case, prompt, {name: keys for name in roots}, None, False) for case, prompt, keys in CASES]
+    if project:
+        ambient = {name: detect_keys(root, project) for name, root in roots.items()}
+        cases = [("project-auto", args.task, ambient, None, False)]
+        if args.forced_code:
+            cases.append(("project-forced-code", args.task, ambient, "code", False))
+        if args.focus:
+            focused = {name: detect_keys(root, project, args.focus) for name, root in roots.items()}
+            cases.append(("project-focused", args.task, focused, None, True))
+    for case, prompt, keys, intent, scoped in cases:
         results = {}
         timings = {name: [] for name in roots}
         first_outputs = {}
         for round_index in range(args.repeat):
             for name in (reversed(roots) if round_index % 2 else roots):
-                raw, elapsed = run_router(roots[name], prompt, keys)
+                raw, elapsed = run_router(roots[name], prompt, keys[name], cwd=project, intent=intent, scoped=scoped)
                 timings[name].append(elapsed)
                 if round_index == 0:
                     first_outputs[name] = raw
@@ -102,7 +152,7 @@ def main():
                     raise RuntimeError(f"{case}/{name}: selector output changed across repeats")
         for name in roots:
             results[name]["median_ms"] = round(statistics.median(timings[name]), 1)
-        print(json.dumps({"case": case, "prompt": prompt, "keys": keys, "results": results},
+        print(json.dumps({"case": case, "prompt": prompt, "keys": keys if project else keys["base"], "results": results},
                          ensure_ascii=False), flush=True)
 
 

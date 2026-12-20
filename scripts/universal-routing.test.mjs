@@ -353,3 +353,84 @@ test('existing paths are not permission or intent to work on a software project'
     assert.ok(!d.skills.includes('go-backend') && !d.skills.includes('nextjs'), query);
   }
 });
+
+test('named package repairs use the actual manifest, not a sibling demo, tool, or unrelated task', t => {
+  const { cwd, route } = fixture(t);
+  const stack = ['ci:github-actions','concern:ui','framework:nextjs','lang:go','lang:typescript'];
+  const prompt = 'Исправь Quillix: в рыхлом списке чекбокс оказывается перед <p>, текст переносится.';
+  assert.equal(route(prompt, ...stack).intent, 'direct');
+  writeFileSync(join(cwd, 'package.json'), JSON.stringify({ name: 'quillix', devDependencies: { next: '1' } }));
+  for (const flags of [[], ['--intent','code']]) {
+    const r = route(prompt, ...flags, ...stack);
+    assert.equal(r.intent, 'code');
+    assert.deepEqual(r.skills, []);
+    assert.deepEqual(r.integrations, []);
+    assert.deepEqual(r.uncoveredKeys, ['lang:typescript']);
+  }
+  assert.deepEqual(route('Fix the Quillix parser: preserve nesting', ...stack).skills, []);
+  assert.equal(route(prompt, '--intent', 'direct', ...stack).intent, 'direct');
+  for (const q of ['Что такое Quillix?', 'Исправь опечатку в названии Quillix', 'Fix Quillix logo',
+    'Fix Quillix Photo: remove noise', 'Переведи «Исправь Quillix»', 'Write an article about how to fix Quillix',
+    'Edit the photo of Quillix', 'Исправь QuillixPro: перенос строки']) {
+    assert.notEqual(route(q, ...stack, '--changed-key', 'lang:go').intent, 'code', q);
+  }
+  assert.equal(route('Fix Quillix: translate the opening paragraph into German', ...stack).intent, 'direct');
+  assert.equal(route('Исправь Quillix: обрежь фото', ...stack).intent, 'image');
+  assert.equal(route('Fix Quillix: change the image upload handler', ...stack).intent, 'code');
+  assert.deepEqual(route(prompt, ...stack, '--changed-key', 'concern:security').skills, ['deliver-feature']);
+  assert.deepEqual(route(prompt, '--changed-key', 'concern:ui').skills, ['product-ui']);
+});
+
+test('verified paths and package identities retain local UI/Go dependencies, not sibling metadata', t => {
+  const { cwd, route } = fixture(t);
+  mkdirSync(join(cwd, '.git'));
+  mkdirSync(join(cwd, 'apps/site/src'), { recursive: true });
+  const stack = ['framework:nextjs','concern:ui','lang:go','db:postgresql'];
+  writeFileSync(join(cwd, 'package.json'), JSON.stringify({ name: 'portal', dependencies: { next: '^1' } }));
+  const ui = route('Fix Portal: button layout is broken', ...stack);
+  assert.deepEqual(new Set(ui.skills), new Set(['nextjs','product-ui']));
+  writeFileSync(join(cwd, 'apps/site/package.json'), JSON.stringify({ name: 'site', dependencies: { next: '^1' } }));
+  writeFileSync(join(cwd, 'apps/site/src/Main.tsx'), '');
+  const file = route('Fix apps/site/src/Main.tsx', ...stack);
+  assert.deepEqual(new Set(file.skills), new Set(['nextjs','product-ui']));
+  writeFileSync(join(cwd, 'apps/site/src/Tokenizer.ts'), '');
+  writeFileSync(join(cwd, 'apps/site/package.json'), JSON.stringify({ name: 'lexer' }));
+  assert.deepEqual(route('Fix apps/site/src/Tokenizer.ts', ...stack).skills, []);
+  writeFileSync(join(cwd, 'go.mod'), 'module example.net/Freight/v2\n\nrequire (\n github.com/jackc/pgx/v5 v5.7.0\n)\n');
+  const go = route('Исправь ошибку Freight-энкодера: неверный результат.', ...stack);
+  assert.equal(go.intent, 'code');
+  assert.deepEqual(new Set(go.skills), new Set(['go-backend','postgresql']));
+  writeFileSync(join(cwd, 'go.mod'), 'module example.net/Freight/v2\nrequire github.com/jackc/pgx/v5 v5.7.0 // indirect\n');
+  assert.deepEqual(route('Fix Freight', ...stack).skills, ['go-backend']);
+});
+
+test('named repairs use the nearest eligible scope without scanning outside or following symlinks', t => {
+  const { cwd, route } = fixture(t);
+  const nested = join(cwd,'pkg','src');
+  mkdirSync(nested, { recursive: true });
+  const child = q => {
+    const r = spawnSync(process.execPath, [cli,'route','--task',q,'--detail'], {cwd: nested, encoding: 'utf8'});
+    assert.equal(r.status, 0, r.stderr); return JSON.parse(r.stdout).intent;
+  };
+  writeFileSync(join(cwd,'pyproject.toml'), '[project]\nname="riverbend"\n');
+  mkdirSync(join(cwd,'.git')); // deployment sandboxes may contain .git placeholders
+  assert.equal(child('Fix Riverbend'), 'direct');
+  writeFileSync(join(cwd,'.git','HEAD'), 'ref: refs/heads/main\n');
+  assert.equal(child('Fix regression in Riverbend CliRunner: incorrect output'), 'code');
+  writeFileSync(join(cwd,'pkg','Cargo.toml'), '[package]\nname="northgate"\n');
+  assert.equal(child('Fix Riverbend'), 'direct');
+  assert.equal(child('Fix Northgate'), 'code');
+  writeFileSync(join(nested,'.git'), 'gitdir: irrelevant');
+  assert.equal(child('Fix Northgate'), 'direct');
+  writeFileSync(join(cwd,'package.json'), '{');
+  assert.equal(route('Fix Quillix').intent,'direct');
+  rmSync(join(cwd,'package.json'));
+  writeFileSync(join(cwd,'source.json'), '{"name":"quillix"}');
+  symlinkSync('source.json',join(cwd,'package.json'));
+  assert.equal(route('Fix Quillix').intent,'direct');
+  rmSync(join(cwd,'package.json'));
+  writeFileSync(join(cwd,'package.json'), JSON.stringify({ name:'quillix', data: 'x'.repeat(65536) }));
+  assert.equal(route('Fix Quillix').intent,'direct');
+  writeFileSync(join(cwd,'pyproject.toml'), '[tool.example]\nname="quillix"\n');
+  assert.equal(route('Fix Quillix').intent,'direct');
+});

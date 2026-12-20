@@ -1,3 +1,4 @@
+import { filePackage, namedRepair } from './package-scope.mjs';
 import { domainProfile, routeEntry } from './domain-router.mjs';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
@@ -287,12 +288,14 @@ function fileEdit(clause, code, word, exists, candidates) {
   if (ref[4] && !/[./]/u.test(path)) return null;
   const at = clause.length - object.length;
   const parts = path.split('/');
-  // Earlier requested artifacts win; an existing native code match within the same
-  // path keeps its stack-specific route.
-  if (candidates.some(c => c.at <= at || (c.rule === code && c.at < at + ref[0].length))) return null;
+  if (candidates.some(c => c.at < at || (c.rule !== code && c.at <= at))) return null;
   if (path.length > 512 || parts.length > 16 || parts.some(p => !/^[\p{L}\p{N}_@-][\p{L}\p{N}_.@ -]*$/u.test(p))
       || new RegExp(hints.exclude, 'iu').test(path)) return null;
-  return failure || exists(parts) ? { rule: code, at, fileScoped: true } : null;
+  const verified = exists(parts);
+  if (!verified && (!failure || candidates.some(c => c.rule === code && c.at < at + ref[0].length))) return null;
+  const localKeys = verified && /\.go$/i.test(path) ? ['lang:go']
+    : verified && /\.(?:tsx|jsx|svelte|vue|css|scss|html)$/i.test(path) ? ['concern:ui'] : [];
+  return { rule: code, at, fileScoped: true, localKeys, packageScope: verified && filePackage(path) };
 }
 
 // Universal routing is opt-in. Unlike legacy --query, ambient stack hints cannot turn an
@@ -314,11 +317,26 @@ function classifyTask(text, requested, changedKeys) {
   const clauses = positiveClauses(entry.firstStep);
   const first = clauses[0] ?? '';
   const image = modes.get('image');
+  // A package can be the subject, not the deliverable: "Fix Acme: translate the
+  // opening paragraph". Reclassify only an explicit second instruction; a symptom
+  // ("the image is displaced") is not a request for a separate artifact.
+  const colon = first.indexOf(':');
+  if (!requested && colon > 0) {
+    const rest = entry.text.slice(entry.text.indexOf(first) + colon + 1).trimStart();
+    const directInstruction = new RegExp(hints.directStart, 'iu').test(rest)
+      || new RegExp(hints.textOnlyStart, 'iu').test(rest) || domainProfile(rest, 'writing');
+    const imageAction = /^(?:(?:please|пожалуйста)\s+)?/iu.exec(rest)[0].length;
+    const imageInstruction = word(image.action).exec(rest)?.index === imageAction && word(image.target).test(rest);
+    if ((directInstruction || imageInstruction) && namedRepair(first.slice(0, colon))) {
+      const result = classifyTask(rest, undefined, changedKeys);
+      if (result.intent !== 'code') return result;
+    }
+  }
   // Advice can benefit from a specialist, but a text-only request must never
   // recommend invoking a generator. Include constraints e.g. "don't edit the face".
   const advisoryOnly = new RegExp(image.promptOnly, 'iu').test(first) && word(image.target).test(entry.firstStep);
   const code = modes.get('code');
-  let fileScoped = false;
+  let fileScoped = false, packageScope = null, localKeys = [];
   let probes = 0;
   const exists = parts => ++probes <= 4 && regularTaskFile(parts);
   let chosen = requested && modes.get(requested);
@@ -380,10 +398,17 @@ function classifyTask(text, requested, changedKeys) {
       if (entry.review && clause === first) candidates.push({ rule: code, at: 0 });
       const file = fileEdit(clause, code, word, exists, candidates);
       if (file) candidates.push(file);
-      if (candidates.length) {
-        const best = candidates.sort((a, b) => a.at - b.at)[0];
+      // A verified repair target establishes scope, but not permission to override an
+      // earlier requested non-code artifact. Inspect at most the initial clause.
+      let best = candidates.sort((a, b) => a.at - b.at)[0];
+      if (clause === first && !file && (!best || best.rule === code)) {
+        packageScope = namedRepair(clause);
+        if (packageScope && !best) best = { rule: code };
+      }
+      if (best) {
         chosen = best.rule;
-        fileScoped = Boolean(best.fileScoped);
+        fileScoped = Boolean(file && best.rule === code);
+        if (fileScoped) { localKeys = file.localKeys; packageScope = file.packageScope; }
       }
       // Never use a domain word as a reason to load a second workflow. Strong
       // software/design/artifact signals keep their existing precedence.
@@ -396,7 +421,13 @@ function classifyTask(text, requested, changedKeys) {
   }
   if (['research','general','writing'].includes(requested)) profile = domainProfile(first, requested);
   chosen ||= modes.get('direct');
-  const keys = chosen.key ? [chosen.key] : [];
+  if (requested === 'code' && !entry.remoteReview) {
+    const file = fileEdit(first, code, word, exists, []);
+    if (file) { fileScoped = true; localKeys = file.localKeys; packageScope = file.packageScope; }
+    else packageScope = namedRepair(first);
+  }
+  const keys = [...(chosen.key ? [chosen.key] : []), ...localKeys];
+  if (packageScope?.primary && !keys.includes(packageScope.primary)) keys.push(packageScope.primary);
   if (chosen.id === 'code' && (interfaceCopy || clauses.some(c => word(chosen.uiTarget).test(c)))) keys.push('concern:ui');
   if (chosen.id === 'code' && (onec || (requested && word(hints.onec.marker).test(first)))) keys.push('lang:1c');
   if (chosen.id === 'code' && entry.review) keys.push('task:review');
@@ -407,7 +438,7 @@ function classifyTask(text, requested, changedKeys) {
   const contextLevel = flow && codeContext(riskQuery, flow, entry.remoteReview ? [] : changedKeys, word);
   const workflow = chosen.id === 'setup' ? 'setup-agent-skills' : contextLevel === 'extended' ? flow.skill : null;
   const isolatedStack = fileScoped || onec;
-  return { intent: chosen.id, useProjectContext: chosen.id === 'code' && !entry.remoteReview, keys, positiveQuery, workflow, contextLevel, isolatedStack,
+  return { intent: chosen.id, useProjectContext: chosen.id === 'code' && !entry.remoteReview, keys, positiveQuery, workflow, contextLevel, isolatedStack, packageScope,
     profile, clarification: clarify ? entry.question : null, advisoryOnly: advisoryOnly && chosen.id === 'image' };
 }
 
@@ -422,7 +453,8 @@ function routeSkills(approved, args, values) {
   if (task && !task.useProjectContext) { args = []; changedArgKeys = []; }
   // A named-file fallback is not evidence that a sibling package's stack applies.
   // Actual change keys and explicit task triggers still participate in scoring.
-  if (task?.isolatedStack) args = [];
+  if (task?.isolatedStack && !task.packageScope) args = [];
+  if (task?.packageScope) args = args.filter(key => task.packageScope.allowed?.includes(key));
   const routingConfig = JSON.parse(readFileSync(triggersFile, 'utf8'));
   const queryText = task ? ((task.useProjectContext || task.intent === 'design') ? task.positiveQuery : '') : (values.query ?? '').toLowerCase();
   const inferredKeys = [...(task?.keys ?? [])];

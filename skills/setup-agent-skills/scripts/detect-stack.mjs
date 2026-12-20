@@ -1,3 +1,4 @@
+import { nodeKey, nodeTechnologies, technologyKeys } from './stack-keys.mjs';
 import { hashFile } from './worktree.mjs';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
@@ -12,32 +13,15 @@ const source = /\.(?:go|[cm]?[jt]sx?|py|rs|java|kt|swift|rb|c|cc|cpp|h|hpp|zig|s
 const jsSource = /\.(?:[cm]?[jt]sx?|svelte|vue)$/i;
 const ui = /\.(?:[jt]sx|css|scss|html|svelte|vue)$/i;
 const data = /(?:\.(?:sql|prisma)$|(?:^|\/)(?:migrations|prisma)\/|(?:^|\/)sqlc\.ya?ml$)/i;
-const security = /(?:^|[\W_])(?:auth(?:entication|orization)?|tokens?|sessions?|permissions?|csrf|jwt)(?=$|[\W_])|(?:auth|verify|validate)(?:Token|Session|Permission)/i;
+// A bare token may be a credential; keep that signal except in identified
+// parser/lexer sources. Strong credential signals still apply in those files.
+const syntaxPath = /(?:^|[/.\_-])(?:tokeni[sz]er|lexer|parser|scanner)s?(?=$|[/.\_-])/i;
+const bareToken = /(?:^|[\W_])tokens?(?=$|[\W_])/i;
+const security = /(?:^|[\W_])(?:auth(?:entication|orization)?|sessions?|permissions?|csrf|jwt|bearer|passwords?|credentials?|oauth2?|(?:auth|verify|validate|access|refresh|csrf|bearer|revoke|rotate|issue|sign|reset|session|api|secret|id)[ _-]?tokens?|(?:auth|verify|validate)[ _-]?(?:session|permission))(?=$|[\W_])/i;
+const securitySignal = (text, syntax) => security.test(text.replace(/([a-z0-9])([A-Z])/g, '$1_$2'))
+  || (!syntax && bareToken.test(text));
 const concurrency = /\b(?:go\s+(?:func\b|\w+(?:\.\w+)*\s*\()|sync\.\w+|errgroup\.|async\b|await\b|(?:std::)?thread::|threading\.)/;
 const compose = /^(?:docker-)?compose(?:[.-][\w-]+)?\.ya?ml$/;
-const categories = {
-  framework: ['nextjs', 'sveltekit', 'svelte', 'react', 'react-native', 'nuxt', 'flutter', 'vue', 'fastapi', 'django', 'flask', 'angular', 'nestjs', 'express', 'strapi'],
-  db: ['postgresql', 'mysql', 'sqlite', 'mongodb', 'redis'],
-  orm: ['prisma', 'drizzle', 'typeorm', 'gorm', 'sqlalchemy'],
-  ui: ['tailwind', 'shadcn', 'radix', 'tokens'],
-  graphics: ['threejs', 'react-three-fiber', 'canvas', 'webgl'],
-  test: ['vitest', 'jest', 'playwright', 'cypress', 'pytest'],
-  infra: ['docker', 'kubernetes', 'terraform', 'nginx', 'traefik', 'pm2'],
-  ci: ['github-actions', 'gitlab-ci'],
-  tool: ['cmake', 'figma', 'openpencil'],
-};
-const technologyKeys = new Map(Object.entries(categories).flatMap(([category, names]) =>
-  names.map(name => [name, category + ':' + name])));
-const nodeTechnologies = {
-  typescript: 'typescript', next: 'nextjs', '@sveltejs/kit': 'sveltekit', svelte: 'svelte', react: 'react', vue: 'vue', nuxt: 'nuxt', 'react-native': 'react-native',
-  '@angular/core': 'angular', '@nestjs/core': 'nestjs', express: 'express', '@strapi/strapi': 'strapi',
-  pg: 'postgresql', postgres: 'postgresql', '@neondatabase/serverless': 'postgresql', mysql: 'mysql', mysql2: 'mysql',
-  'better-sqlite3': 'sqlite', sqlite3: 'sqlite', mongodb: 'mongodb', mongoose: 'mongodb', redis: 'redis', ioredis: 'redis',
-  prisma: 'prisma', '@prisma/client': 'prisma', 'drizzle-orm': 'drizzle', typeorm: 'typeorm',
-  tailwindcss: 'tailwind', 'radix-ui': 'radix', three: 'threejs', '@react-three/fiber': 'react-three-fiber',
-  canvas: 'canvas', 'skia-canvas': 'canvas', regl: 'webgl', gl: 'webgl',
-  vitest: 'vitest', jest: 'jest', '@playwright/test': 'playwright', playwright: 'playwright', cypress: 'cypress', pm2: 'pm2',
-};
 const languageMarkers = new Map([
   ['Package.swift', 'swift'], ['Gemfile', 'ruby'], ['build.zig', 'zig'], ['build.sbt', 'scala'],
   ['CMakeLists.txt', 'cmake'], ['pubspec.yaml', 'dart'],
@@ -122,13 +106,6 @@ function dependencyManifest(file, text) {
   } catch {
     return null;
   }
-}
-
-function nodeKey(specifier) {
-  const dependency = specifier.split('/').slice(0, specifier.startsWith('@') ? 2 : 1).join('/');
-  if (!Object.hasOwn(nodeTechnologies, dependency)) return null;
-  const technology = nodeTechnologies[dependency];
-  return technologyKeys.get(technology) ?? 'lang:' + technology;
 }
 
 function importedPackages(line) {
@@ -343,7 +320,7 @@ function parsePorcelainZ(raw) {
 
 function computeFingerprint(root, repository, scopes, files, knownMarker, checkTools, onecManifests) {
   const hash = createHash('sha256');
-  hash.update(JSON.stringify({ version: 5, scopes, checkTools: Boolean(checkTools) }));
+  hash.update(JSON.stringify({ version: 6, scopes, checkTools: Boolean(checkTools) }));
   if (repository) {
     try {
       hash.update(git(['rev-parse', '--verify', 'HEAD'], root));
@@ -502,17 +479,21 @@ function main() {
     if (data.test(file)) concerns.add('data');
     if (!source.test(file)) return null;
     if (/\.(?:css|scss|html)$/.test(file)) return 'markup';
-    if (security.test(file)) concerns.add('security');
-    return jsSource.test(file) ? 'js' : 'source';
+    const syntax = syntaxPath.test(file);
+    if (securitySignal(file, syntax)) concerns.add('security');
+    return (syntax ? 'syntax-' : '') + (jsSource.test(file) ? 'js' : 'source');
   };
   const inspectLines = (lines, kind) => {
     for (const line of lines) {
       if (!concerns.has('data') && /\b(?:SELECT|INSERT INTO|UPDATE\s+\w+\s+SET|ALTER TABLE|DELETE FROM)\b/.test(line)) concerns.add('data');
-      if (!concerns.has('security') && kind !== 'markup' && security.test(line.replace(/--(?:space|color)-[\w-]+/g, ''))) concerns.add('security');
+      if (!concerns.has('security') && kind !== 'markup') {
+        const content = line.replace(/--(?:space|color)-[\w-]+/g, '');
+        if (securitySignal(content, kind.startsWith('syntax-'))) concerns.add('security');
+      }
       if (!concerns.has('concurrency') && concurrency.test(line)) concerns.add('concurrency');
       if (/\bgetContext\s*\(\s*['"]2d['"]/.test(line)) changedKeys.add('graphics:canvas');
       if (/\bgetContext\s*\(\s*['"](?:webgl2?|experimental-webgl)['"]/.test(line)) changedKeys.add('graphics:webgl');
-      if (kind !== 'js') continue;
+      if (!kind.endsWith('js')) continue;
       for (const name of importedPackages(line)) {
         const key = nodeKey(name);
         if (key) changedKeys.add(key);

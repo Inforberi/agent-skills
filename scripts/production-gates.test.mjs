@@ -322,3 +322,19 @@ test('an ignored local contract cannot determine verification for other tracked 
   const p=r.json('affected-checks','--json');assert.equal(p.incomplete,true);assert.ok(!p.full.some(c=>c.command==='echo OK'));
   assert.equal(r.check('make','check'),'PARTIAL');
 });
+
+test('lexical tokens in parser sources do not imply authentication; credential signals still do', t => {
+  const r = fixture(t);
+  r.commit();
+  const found = () => r.json('detect-stack','--json').concerns.includes('security');
+  r.put('src/Tokenizer.ts', 'for (const token of item.tokens) tokens.push(token);\n');
+  r.put('src/theme.ts','const designToken = palette.blue; const designTokenizer = map;\n');
+  assert.equal(found(), false);
+  for (const line of ['validateToken(value)', 'const token = req.headers.authorization', 'const access_token = issued',
+    'const kind = "JWT"', 'const session = load()', 'headers.apiToken', 'headers.api_token', 'const secretToken = load()', 'const idToken = load()', 'const password = input']) {
+    r.put('src/Tokenizer.ts', line + '\n'); assert.equal(found(), true, line);
+  }
+  r.put('src/Tokenizer.ts','export const tokens = []\n');
+  r.put('src/login.ts','const token = req.headers.token;\n');
+  assert.equal(found(), true);
+});
