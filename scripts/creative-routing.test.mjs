@@ -15,16 +15,19 @@ function project(t) {
   return { cwd, run, route: (q, ...args) => JSON.parse(run('route', '--detail', '--task', q, ...args)) };
 }
 
-test('originality preserves the requested deliverable, including prompt-only and generic ideation', t => {
+test('originality preserves the requested deliverable, including prompt-only and explicit requests for unusual ideas', t => {
   const { route } = project(t);
   for (const [q, primary, intent] of [
     ['Напиши уникальный короткий вступительный абзац для очерка', 'professional-writing', 'writing'],
     ['Write an original article about Python', 'professional-writing', 'writing'],
     ['Предложи необычный визуальный концепт интерфейса для сайта', 'design-from-brief', 'design'],
+    ['Создай оригинальную концепцию интерфейса сайта библиотеки', 'design-from-brief', 'design'],
     ['Сгенерируй необычный портрет', 'visual-assets', 'image'],
     ['Create a distinctive 3D model', 'geometry-3d', '3d'],
     ['Придумай одну действительно необычную идею для мастерской', null, 'direct'],
-    ['Brainstorm ideas for a community garden', null, 'direct'],
+    ['Brainstorm unusual ideas for a community garden', null, 'direct'],
+    ['Давай уникально', null, 'direct'],
+    ['Make it not like everyone else', null, 'direct'],
     ['Придумай что-нибудь необычное для экскурсии', null, 'direct'],
     ['Придумай уникальный рецепт ужина', null, 'direct'],
     ['I want a unique idea for the garden', null, 'direct'],
@@ -38,11 +41,22 @@ test('originality preserves the requested deliverable, including prompt-only and
   assert.deepEqual(d.skills, ['visual-assets', overlay]);
   assert.ok(d.advisoryOnly);
   assert.deepEqual(d.integrations, []);
+  for (const q of ['Сделай уникальный промпт для карточки товара', 'Write an unusual prompt for a product card']) {
+    const card = route(q);
+    assert.deepEqual(card.skills, ['visual-assets', overlay], q);
+    assert.ok(card.advisoryOnly, q);
+    assert.deepEqual(card.integrations, [], q);
+  }
+  assert.equal(route('Реализуй интерфейс библиотеки по готовому макету').intent, 'code');
 });
 
-test('technical uniqueness, original sources, negation, later steps and quotations do not request originality', t => {
+test('ordinary brainstorming, technical uniqueness, original sources, negation and quotations do not request originality', t => {
   const { route } = project(t);
   for (const q of [
+    'Brainstorm ideas for a community garden', 'Придумай идею для мастерской', 'Предложи идеи для дома',
+    'Brainstorm ways to shorten this meeting', 'Brainstorm a list of unique IDs',
+    'Нам не нужно уникально, придумывай обычные идеи', 'Brainstorm practical ideas, not unusual ones',
+    'I want the original source for this data', 'Хочу оригинальный источник документа', 'Напиши статью «Давай уникально»',
     'Add a unique index on accounts.email', 'Create unique IDs for each row in the spreadsheet',
     'Исправь генерацию уникальных ключей в коде', 'Сгенерируй уникальные идентификаторы для базы',
     'Fix an index, make it unique', 'Build a unique list of emails', 'Create unique customer identifiers',
