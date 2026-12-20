@@ -85,6 +85,8 @@ SCENARIOS["ui-copy"] = (1250, [CORE, "skills/product-ui/SKILL.md", UI + "ui-copy
 SCENARIOS["professional-writing"] = (750, [CORE, "skills/professional-writing/SKILL.md"])
 for genre in ("article", "academic", "report", "business", "technical", "editing"):
     SCENARIOS[f"writing-{genre}"] = (1000, [CORE, "skills/professional-writing/SKILL.md", f"skills/professional-writing/references/{genre}.md"])
+# Add-on read only on a creative request; never part of ordinary coding scenarios.
+SCENARIOS["creative-ideation"] = (620, [CORE, "skills/creative-originality/SKILL.md"])
 TOTAL_LIMITS = {"design-to-code": 11554}
 
 

@@ -79,7 +79,7 @@
     },
     {
       "id": "design",
-      "phrases": "спроектируй интерфейс|создай (?:новый экран|макет в figma|прототип в figma)|(?:create|design) (?:a (?:mockup|prototype) in |in )figma|макет в figma|ревью макета|редизайн макета|проведи design critique|спроектируй дизайн-систему|(?:create|design) (?:a |an |the )?figma (?:prototype|mockup|library)"
+      "phrases": "спроектируй интерфейс|(?:предложи|создай) концепт интерфейса|(?:propose|create) (?:a |an )?(?:ui|interface) concept|создай (?:новый экран|макет в figma|прототип в figma)|(?:create|design) (?:a (?:mockup|prototype) in |in )figma|макет в figma|ревью макета|редизайн макета|проведи design critique|спроектируй дизайн-систему|(?:create|design) (?:a |an |the )?figma (?:prototype|mockup|library)"
     },
     {
       "id": "writing",

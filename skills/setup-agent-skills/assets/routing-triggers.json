@@ -22,7 +22,7 @@
     },
     {
       "key": "task:design-from-brief",
-      "terms": ["без макета", "новый экран", "спроектируй интерфейс", "from brief", "wireframe"]
+      "terms": ["без макета", "новый экран", "спроектируй интерфейс", "концепт интерфейса", "ui concept", "interface concept", "from brief", "wireframe"]
     },
     {
       "key": "task:design-system",

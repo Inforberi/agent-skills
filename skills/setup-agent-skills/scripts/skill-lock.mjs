@@ -1,5 +1,6 @@
 import { filePackage, namedRepair } from './package-scope.mjs';
 import { domainProfile, routeEntry } from './domain-router.mjs';
+import { originalityRequest } from './originality.mjs';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { constants, copyFileSync, existsSync, lstatSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
@@ -314,7 +315,9 @@ function classifyTask(text, requested, changedKeys) {
   // A later deliverable isn't part of the current routing step.
   const positiveClauses = t => t.split(/\s*(?:[,;!?\n]|\.\s+|\s(?:but|а|но)\s|\s(?:and|и)\s(?=не\s|do not\s|don't\s|never\s|without\s))\s*/iu)
     .filter(clause => clause && !new RegExp(hints.negatedStart, 'iu').test(clause));
-  const clauses = positiveClauses(entry.firstStep);
+  const creativeText = !['direct', 'setup'].includes(requested) && !entry.needsClarification && !entry.setup && !entry.review
+    ? originalityRequest(entry.firstStep) : null;
+  const clauses = positiveClauses(creativeText ?? entry.firstStep);
   const first = clauses[0] ?? '';
   const image = modes.get('image');
   // A package can be the subject, not the deliverable: "Fix Acme: translate the
@@ -431,6 +434,7 @@ function classifyTask(text, requested, changedKeys) {
   if (chosen.id === 'code' && (interfaceCopy || clauses.some(c => word(chosen.uiTarget).test(c)))) keys.push('concern:ui');
   if (chosen.id === 'code' && (onec || (requested && word(hints.onec.marker).test(first)))) keys.push('lang:1c');
   if (chosen.id === 'code' && entry.review) keys.push('task:review');
+  if (creativeText !== null) keys.push('task:creative-originality');
   const positiveQuery = clauses.join('; ').toLowerCase();
   const flow = chosen.workflow;
   // Risk and verification still cover the full engineering change, not only its first step.
@@ -533,6 +537,7 @@ function routeSkills(approved, args, values) {
   const inferredSet = new Set(inferredKeys);
   const keys = new Set([...args, ...changedArgKeys, ...inferredKeys]);
   const loaded = new Set(values.loaded);
+  const isOverlay = skill => inferredSet.has('task:creative-originality') && skill.source === 'bundle' && skill.name === 'creative-originality';
   const allApproved = [...approved.values()];
   const matches = allApproved
     .map((skill, idx) => {
@@ -577,13 +582,17 @@ function routeSkills(approved, args, values) {
     const isTaskOrTool = skill => task?.workflow === skill.name || (skill.keys.length > 0
       && skill.keys.every(k => k.startsWith('task:') || k.startsWith('tool:')));
     const stackSelected = matches.filter(s => !isTaskOrTool(s)).slice(0, 2);
-    const taskSelected = matches.filter(s => isTaskOrTool(s)).slice(0, 1);
+    const taskSelected = matches.filter(s => isTaskOrTool(s) && !isOverlay(s)).slice(0, 1);
     const primary = new Set([...stackSelected, ...taskSelected].map(skill => skill.name));
     const chosenSet = new Set();
     const skipped = [];
     // --task is a recommendation, not a catalog listing. Keep the same bounded answer
     // with and without --detail; never recommend a parent without required companions.
-    for (const candidate of matches.filter(skill => primary.has(skill.name))) {
+    const overlay = matches.find(isOverlay);
+    const candidates = matches.filter(skill => primary.has(skill.name));
+    if (overlay) candidates.push(overlay);  // Never displace the primary workflow.
+    for (const candidate of candidates) {
+      if (candidate === overlay && skipped.length) break;
       const group = new Set();
       const queue = [candidate];
       let complete = true;
@@ -608,8 +617,11 @@ function routeSkills(approved, args, values) {
     const extraCompanions = [...chosenSet]
       .filter(name => !matchedNamesSet.has(name))
       .map(name => approved.get(name));
-    selected = [...matches.filter(s => chosenSet.has(s.name)), ...extraCompanions];
-    if (skipped.length) {
+    selected = [...matches.filter(s => chosenSet.has(s.name) && s !== overlay), ...extraCompanions];
+    if (overlay && chosenSet.has(overlay.name)) selected.push(overlay);
+    if (overlay && skipped.length === 1 && skipped[0] === overlay.name) {
+      capWarning = 'Not selected (optional originality outside --limit or its requirements unavailable)';
+    } else if (skipped.length) {
       capWarning = 'Not selected (required companion unavailable or outside --limit): ' + skipped.join(', ');
     } else if (matches.some(s => !chosenSet.has(s.name))) {
       capWarning = `Matched ${matches.length} skills; capped to ${selected.length} (max 2 stack + 1 task plus required companions)`;
