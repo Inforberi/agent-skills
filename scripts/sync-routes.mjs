@@ -13,7 +13,7 @@ const lines = [
   '- [Изображение или промпт](skills/visual-assets/SKILL.md), [3D](skills/geometry-3d/SKILL.md), [таблица или документ](skills/document-data/SKILL.md): выбирай по запрошенному артефакту, не по встреченному слову.',
   '- Изменчивый факт без узкой темы: [проверка источников](skills/research-evidence/SKILL.md). Составная задача без узкой темы: [план и приёмка](skills/solve-task/SKILL.md). Нет области — не подставляй соседнюю.',
   '',
-  'Открой одну нужную ссылку для шага. На следующем шаге выбери заново; соседние области не читай.',
+  'Читай только нужный профиль. По запросу добавь [оригинальность](skills/creative-originality/SKILL.md).',
   '',
   '- [Профессиональный текст](skills/professional-writing/SKILL.md): статья, отчёт, переписка, документация, редактура. Раздел внутри навыка.',
   ...domainProfiles().filter(p => p.intent !== 'writing').map(p => '- [' + p.label + '](' + p.path + ')'),

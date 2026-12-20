@@ -1,6 +1,6 @@
 ---
 name: setup-agent-skills
-description: Настрой или обнови Agent Skills под клиент; установи только выбранные профили по закреплённой ревизии.
+description: Set up or update selected Agent Skills at a pinned revision.
 ---
 
 # Настройка Agent Skills

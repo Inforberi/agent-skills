@@ -24,6 +24,7 @@
     {"name":"document-data","source":"bundle","revision":"bundle","license":"LicenseRef-Repository","maxTokens":350,"keys":["task:document-data"]},
     {"name":"onec-development","source":"bundle","revision":"bundle","license":"LicenseRef-Repository","maxTokens":540,"keys":["lang:1c","lang:bsl"]},
     {"name":"professional-writing","source":"bundle","revision":"bundle","license":"LicenseRef-Repository","maxTokens":440,"keys":["task:professional-writing"]},
+    {"name":"creative-originality","source":"bundle","revision":"bundle","license":"LicenseRef-Repository","maxTokens":330,"keys":["task:creative-originality"]},
     {"name":"unslop","source":"https://github.com/heydamir/unslop","revision":"620163eedb3529d9cd23a3994ed8d287d06f760d","license":"CC-BY-4.0","maxTokens":8000,"keys":["task:build-from-design","task:mockup"]}
   ]
 }
