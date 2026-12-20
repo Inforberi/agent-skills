@@ -13,7 +13,7 @@ const run = (cmd, args, cwd, timeout = 60_000) =>
 const riskyPath = /(?:^|[/_.-])(?:auth\w*|oauth|session|security|permissions?|acl|rbac|payments?|billing|checkout|invoices?|crypto|secrets?|migrations?|migrate)(?:$|[/_.-])/i;
 const riskyFile = /(?:^|\/)(?:CMakeLists\.txt|go\.(?:mod|sum|work)|package\.json|package-lock\.json|pnpm-lock\.yaml|yarn\.lock|bun\.lockb?|Cargo\.(?:toml|lock)|pyproject\.toml|poetry\.lock|uv\.lock|requirements[\w-]*\.txt|Dockerfile|docker-compose\.ya?ml|Makefile|justfile)$|^\.github\/workflows\/|\.sql$/i;
 const jsFile = /\.(?:[cm]?[jt]sx?|vue|svelte)$/;
-const shellQuote = value => /^[\w./@:=+-]+$/.test(value) ? value : `'${value.replaceAll("'", "'\\''")}'`;
+export const shellQuote = value => /^[\w./@:=+-]+$/.test(value) ? value : `'${value.replaceAll("'", "'\\''")}'`;
 
 function nearest(root, file, markers) {
   let dir = dirname(join(root, file));
@@ -115,6 +115,19 @@ function fullChecks(root, paths, result) {
       if (!consumers.has(name)) consumers.set(name, []);
       consumers.get(name).push(dir);
     }
+  }
+  // A removed/renamed workspace package no longer advertises its old name in the current tree.
+  for (const file of paths.filter(path => /(?:^|\/)package\.json$/.test(path))) {
+    const before = run('git', ['show', 'HEAD:' + file], root);
+    if (before.status !== 0) {
+      // New manifests have no previous name. An unreadable removed one has unknown consumers.
+      if (!existsSync(join(root, file))) result.incomplete = true;
+      continue;
+    }
+    try {
+      const oldName = JSON.parse(before.stdout).name;
+      if (typeof oldName === 'string') for (const dir of consumers.get(oldName) ?? []) selected.add(dir);
+    } catch { result.incomplete = true; }
   }
   for (const dir of selected) {
     for (const dependent of consumers.get(names.get(dir)) ?? []) selected.add(dependent);

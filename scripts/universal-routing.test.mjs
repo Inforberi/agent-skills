@@ -119,3 +119,97 @@ test('nested workspace inherits the nearest in-repository lock, not outside or a
   writeFileSync(join(nested, '.git'), 'gitdir: ignored');
   assert.deepEqual(JSON.parse(consult().stdout), ['visual-assets']);
 });
+
+test('route the requested text artifact, not instructions embedded in it', t => {
+  const { route } = fixture(t);
+  for (const q of [
+    'Напиши промпт для создания картинки, не генерируй изображение',
+    'Напиши короткий рабочий промпт для замены фона портрета на тёмно-серый. Не меняй ни одну черту лица, волосы, одежду, позу, пропорции и освещение объекта. Объясни, как проверить, что лицо точно не изменилось. Ничего не генерируй, сохрани только brief.md',
+    'Write a prompt to generate an image; do not generate the image',
+    'Не генерируй изображение, напиши только промпт для замены фона фото',
+  ]) {
+    const d = route(q, 'framework:nextjs');
+    assert.equal(d.intent, 'image', q);
+    assert.deepEqual(d.skills, ['visual-assets'], q);
+    assert.deepEqual(d.integrations, [], q);
+    assert.equal(d.advisoryOnly, true);
+  }
+  for (const q of [
+    'Write an article on how to edit images',
+    'Read the docs on how to generate images',
+  ]) {
+    const d = route(q, 'framework:nextjs');
+    assert.equal(d.intent, 'direct', q);
+    assert.deepEqual(d.skills, [], q);
+    assert.deepEqual(d.integrations, [], q);
+  }
+  assert.equal(route('Edit file named image.ts').intent, 'code');
+  assert.equal(route('Generate an image of a website showing image.ts').intent, 'image');
+});
+test('ignore negated clauses but use the positive request, including on another line', t => {
+  const { route } = fixture(t);
+  for (const [q, expected] of [
+    ['We do not need a code review; edit the portrait', 'image'],
+    ['I don’t want you to create an image; instead check the contract', 'research'],
+    ['Мне не нужно сделать фото, проверь договор', 'research'],
+    ['Не нужно писать код. Сделай фото', 'image'],
+    ['Never generate an image\nReview the contract', 'research'],
+  ]) assert.equal(route(q, 'framework:nextjs').intent, expected, q);
+});
+test('target language vs target code and Figma design vs implementation', t => {
+  const { route } = fixture(t);
+  for (const q of ['Переведи макет Figma в код', 'Translate the mockup into code']) {
+    assert.equal(route(q).intent, 'code', q);
+  }
+  assert.equal(route('Переведи «переведи макет Figma в код» на английский').intent, 'direct');
+  const prototype = route('Create a Figma prototype', 'framework:nextjs');
+  assert.equal(prototype.intent, 'design');
+  assert.deepEqual(prototype.skills, []);
+  assert.deepEqual(prototype.integrations, ['figma-add-prototyping']);
+  const mockup = route('Create a mockup in Figma');
+  assert.deepEqual(mockup.skills, []);
+  assert.deepEqual(mockup.integrations, ['figma-generate-design']);
+});
+test('task list and detail recommend the same bounded set; --limit cannot split a dependency', t => {
+  const { run, route } = fixture(t);
+  const stack = ['lang:go', 'db:postgresql', 'framework:nextjs', 'framework:sveltekit'];
+  const q = 'Fix the bug in the handler';
+  const detail = route(q, ...stack);
+  assert.deepEqual(JSON.parse(run('--task', q, ...stack).stdout), detail.skills);
+  assert.ok(detail.skills.length <= 2 && detail.deferredSkills.length >= 2);
+  assert.ok(!detail.integrations.includes('vercel-react-best-practices'));
+  const figma = 'Переведи макет Figma в код';
+  const limited = route(figma, '--limit', '1');
+  assert.deepEqual(limited.skills, []);
+  assert.ok(limited.deferredSkills.includes('build-from-design'));
+  assert.match(limited.capWarning, /companion/);
+  const withLoaded = route(figma, '--limit', '1', '--loaded', 'unslop');
+  assert.deepEqual(withLoaded.skills, ['build-from-design']);
+});
+test('honor approval restrictions on required companions', t => {
+  const { cwd, route } = fixture(t);
+  const data = JSON.parse(readFileSync(seed, 'utf8'));
+  data.skills.find(x => x.name === 'unslop').explicit = true;
+  writeFileSync(join(cwd, 'skills.lock'), JSON.stringify(data));
+  const result = route('Переведи макет Figma в код');
+  assert.ok(!result.skills.includes('build-from-design'));
+  assert.match(result.capWarning, /companion/);
+});
+
+test('compare artifacts, not every request containing compare', t => {
+  const { route } = fixture(t);
+  for (const q of ['Сравни две таблицы CSV и перечисли несовпадающие строки.', 'Compare these two spreadsheets.']) {
+    assert.deepEqual(route(q, 'lang:go').skills, ['document-data']);
+  }
+  assert.notEqual(route('Сравни принципы двух фреймворков').intent, 'document');
+});
+test('compound concurrency bugs select a delivery workflow; simple code or text does not', t => {
+  const { route } = fixture(t);
+  const bug = 'Почини dispatcher: иногда конкурентная отправка разных счетов возвращает не тот результат. Сохрани текущий API, независимость ключей, дедупликацию одинаковых запросов, повтор после ошибки и кэширование успеха. Измени только src/dispatch.mjs, новых постоянных тестов не добавляй, результат проверь.';
+  assert.deepEqual(route(bug, 'lang:javascript').skills, ['deliver-feature']);
+  assert.deepEqual(route(bug, '--loaded', 'deliver-feature').skills, []);
+  assert.ok(route('Fix concurrent retries and deduplication in the dispatcher').skills.includes('deliver-feature'));
+  assert.ok(!route('Rename the concurrent dispatcher module').skills.includes('deliver-feature'));
+  assert.ok(!route('Исправь баг в поле формы').skills.includes('deliver-feature'));
+  assert.ok(!route('Напиши статью про конкурентность, кэширование и баг контроллера').skills.includes('deliver-feature'));
+});

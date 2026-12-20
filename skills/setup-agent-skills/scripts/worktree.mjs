@@ -34,7 +34,8 @@ export function changedPaths(root) {
 }
 
 export function isDocsOnly(paths) {
-  return paths.every(path => !/(^|\/)(?:AGENTS\.md|SKILL\.md|CLAUDE\.md|GEMINI\.md|fixtures?|templates?|content|prompts?|testdata)(\/|$)/i.test(path)
+  // Skill companions are runtime inputs even when authored as Markdown.
+  return paths.every(path => !/(?:^|\/)skills\/[^/]+\//i.test(path) && !/(^|\/)(?:AGENTS\.md|SKILL\.md|CLAUDE\.md|GEMINI\.md|fixtures?|templates?|content|prompts?|testdata)(\/|$)/i.test(path)
     && (docs.test(path) || /^(?:docs\/.*|README|LICENSE|CHANGELOG)\.txt$/i.test(path)));
 }
 

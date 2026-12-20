@@ -45,6 +45,25 @@ test('installs AGENTS.md in Codex mode', t => {
   assert.equal(existsSync(claude), false);
 });
 
+test('upgrades a blanket test rule without overriding the project or generating downstream tests', t => {
+  const { agents, dir, run } = fixture(t);
+  const local = 'For data migrations, a regression test is required.\n';
+  const obsolete = 'Не пиши новые тесты без запроса';
+  writeFileSync(agents, local + [start, obsolete, end].join('\n') + '\n');
+  const result = run({ claude: false });
+  assert.equal(result.status, 0, result.stderr);
+  const after = read(agents);
+  assert.ok(after.startsWith(local));
+  assert.ok(!after.includes(obsolete));
+  const managed = after.slice(after.indexOf(start), after.indexOf(end));
+  // Static installer contract only; actual task behavior requires a live evaluation.
+  for (const clause of [/не добавляй рутинно/i, /требования проекта/i, /предложи.+один раз/i,
+    /зафиксируй решение для этой задачи/i, /согласованный тест.+запусти/i, /существующие проверки/i]) {
+    assert.match(managed, clause);
+  }
+  assert.deepEqual(readdirSync(dir).sort(), ['AGENTS.md']);
+});
+
 test('updates only the managed block, keeps CRLF and is idempotent', t => {
   const { agents, claude, dir, run } = fixture(t);
   const prefix = 'Local rules\r\n\r\n';

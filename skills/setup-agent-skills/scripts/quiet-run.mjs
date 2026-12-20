@@ -2,7 +2,7 @@ import { closeSync, constants, copyFileSync, ftruncateSync, mkdtempSync, openSyn
 import { tmpdir } from 'node:os';
 import { spawn } from 'node:child_process';
 import { join, relative, resolve, sep } from 'node:path';
-import { plan } from './affected-checks.mjs';
+import { plan, shellQuote } from './affected-checks.mjs';
 import { changedPaths, fingerprint, gitRoot, readAgentJson, writeAgentJson } from './worktree.mjs';
 
 function parseQuietArgs(argv) {
@@ -72,20 +72,31 @@ function recordCheck(before, cwd, command, result) {
     const checks = stable && previous?.version === 2 && previous.fingerprint === print && Array.isArray(previous.checks)
       ? previous.checks : [];
     let verification = !after || !print || result.error ? 'BLOCKED' : !stable ? 'STALE' : !ok ? 'FAIL' : 'PARTIAL';
-    if (stable && paths.length && /^[a-z0-9.-]+$/i.test(command[0])) {
-      const { full, incomplete } = plan(root, paths, { targets: false });
-      const match = full.find(item => item.cwd === scope && item.command.split(' ').length === command.length
-        && item.command.split(' ').every((word, i) => word === command[i]));
+    let failedTargets = previous?.version === 2 && Array.isArray(previous.failedTargets) ? previous.failedTargets : [];
+    if (!paths?.length) failedTargets = [];
+    if (stable && paths.length && (/^[a-z0-9.-]+$/i.test(command[0]) || failedTargets.length)) {
+      const key = command.map(shellQuote).join(' ');
+      const pending = failedTargets.findIndex(item => item.cwd === scope && item.command === key);
+      const changed = previous?.fingerprint !== print;
+      // The dependency graph is only needed to confirm a failed targeted check, or revalidate one after edits.
+      const { full, incomplete, targeted } = plan(root, paths, { targets: !ok || (changed && failedTargets.length > 0) });
+      if (changed) failedTargets = failedTargets.filter(item => targeted.some(check => check.cwd === item.cwd && check.command === item.command));
+      const match = full.find(item => item.cwd === scope && item.command === key);
       if (match) {
-        const old = checks.findIndex(item => item.cwd === scope && item.command === match.command);
+        const old = checks.findIndex(item => item.cwd === scope && item.command === key);
         if (old >= 0) checks.splice(old, 1);
         checks.push({ ...match, ok });
       }
-      if (ok && match && !incomplete && full.every(required => checks.some(item =>
+      failedTargets = failedTargets.filter(item => item.cwd !== scope || item.command !== key);
+      if (!ok && targeted.some(item => item.cwd === scope && item.command === key)) {
+        failedTargets.push({ cwd: scope, command: key, status: result.error ? 'BLOCKED' : 'FAIL' });
+      }
+      if (ok && failedTargets.length) verification = failedTargets.some(item => item.status === 'FAIL') ? 'FAIL' : 'BLOCKED';
+      else if (ok && (match || pending >= 0) && !incomplete && full.length && full.every(required => checks.some(item =>
         item.ok && item.command === required.command && item.cwd === required.cwd))) verification = 'PASS';
     }
     writeAgentJson(root, 'last-check.json', {
-      version: 2, fingerprint: after, status: ok ? 'ok' : 'fail', verification, checks,
+      version: 2, fingerprint: after, status: ok ? 'ok' : 'fail', verification, checks, failedTargets,
       cwd: scope, at: new Date().toISOString(),
     });
   } catch {

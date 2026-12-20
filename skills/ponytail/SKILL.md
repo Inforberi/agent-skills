@@ -37,7 +37,7 @@ Take the first option that fully works:
 - Bug fix: before you edit, grep every caller of the function you touch, then fix the root cause once in the shared code.
 - Code you move or merge keeps its error handling and validation.
 - Between options of equal size, take the one that is correct on edge cases.
-- Verify changed behavior with the smallest check that covers its risk. Reuse an existing check when it covers the change. Add tests when requested or required by the project. Flag uncovered risks.
+- Reuse the narrowest existing check. Write and run requested or project-required tests. If an optional regression test closes a material gap, propose it once and honor the task decision. Otherwise skip new tests; report uncovered risk.
 - A shortcut with a known limit gets a code comment in this form: `shortcut: <the limit>, <when to upgrade>`.
 
 Never cut: validation at trust boundaries, error handling that prevents data loss, security, accessibility, the calibration real hardware needs, anything the user asked for.

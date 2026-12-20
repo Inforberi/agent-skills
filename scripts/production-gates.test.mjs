@@ -129,3 +129,48 @@ test('timeout stops a child which ignores SIGTERM', { skip: process.platform ===
     'process.on("SIGTERM",()=>{});setInterval(()=>{},1000)');
   assert.equal(child.status,124,child.stderr); assert.match(child.stderr,/timeout/);
 });
+
+test('a failed TARGETED check survives unrelated FULL success until the target is rerun', t => {
+  const r = fixture(t);
+  r.put('AGENTS.md','Full project check: `make check`.\n');
+  r.put('Makefile','check:\n\t@node --check calc.js\n');
+  r.put('package.json',JSON.stringify({scripts:{test:'node calc.test.js'}}));
+  r.put('calc.test.js','require("node:assert/strict").equal(require("./calc.js")(1,2),3)\n');
+  r.put('calc.js','module.exports=(a,b)=>a+b;\n'); r.commit();
+  r.put('calc.js','module.exports=(a,b)=>a-b;\n');
+  assert.equal(r.cli('quiet-run','--','npm','test').status,1);
+  assert.equal(r.check('make','check'),'FAIL');
+  // A new fingerprint invalidates successes, not a still-applicable observed failure.
+  r.put('calc.js','module.exports=(a,b)=>a+b; // fixed\n');
+  assert.equal(r.check('make','check'),'FAIL');
+  assert.equal(r.check('npm','test'),'PASS');
+});
+
+test('removed or renamed workspace manifests do not hide consumers of the former name', t => {
+  const r = fixture(t);
+  r.put('Makefile','lint:\n\t@node --check apps/site/run.cjs\n');
+  const manifest = {name:'test-core', main:'./src/entry.cjs'};
+  r.put('packages/core/package.json',JSON.stringify(manifest)); r.put('packages/core/src/entry.cjs','module.exports=42;\n');
+  r.put('apps/site/package.json',JSON.stringify({name:'site',dependencies:{'test-core':'*'}}));
+  r.put('apps/site/Makefile','test:\n\t@node run.cjs\n');
+  r.put('apps/site/run.cjs','require("node:assert/strict").equal(require("../../packages/core"),42);\n');
+  r.commit(); rmSync(join(r.cwd, 'packages/core/package.json'));
+  const commands = () => r.json('affected-checks','--json').full.map(x => x.cwd + ': ' + x.command).sort();
+  assert.deepEqual(commands(),['.: make lint','apps/site: make test']);
+  assert.equal(r.check('make','lint'),'PARTIAL');
+  assert.notEqual(r.cli('quiet-run','--cwd','apps/site','--','make','test').status,0);
+  r.put('packages/core/package.json',JSON.stringify({...manifest, name:'renamed'}));
+  assert.ok(commands().includes('apps/site: make test'));
+});
+
+test('Markdown skill companions require verification; ordinary README remains documentation', t => {
+  const r = fixture(t), companion = 'skills/setup-agent-skills/references/project-rules.md';
+  r.put('Makefile','check:\n\t@grep -q REQUIRED ' + companion + '\n');
+  r.put(companion,'REQUIRED\n'); r.commit();
+  r.put('README.md','Explanation\n');
+  assert.equal(r.json('affected-checks','--json').docsOnly,true);
+  r.put(companion,'MISSING\n');
+  const plan = r.json('affected-checks','--json');
+  assert.equal(plan.docsOnly,false); assert.deepEqual(plan.full,[{cwd:'.',command:'make check'}]);
+  assert.notEqual(r.cli('quiet-run','--','make','check').status,0);
+});

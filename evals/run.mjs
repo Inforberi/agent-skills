@@ -1,7 +1,7 @@
 import { engineering } from './engineering.mjs';
 import { readUsage } from './usage.mjs';
 import { spawnSync } from 'node:child_process';
-import { cpSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -204,14 +204,17 @@ function stageWorkspace(clientCfg, scenario, source, routed) {
       checked(process.execPath, [lock, 'init'], cwd);
       if (routed) {
         const firstPrompt = scenario.prompts?.[0] ?? scenario.prompt;
-        const route = [lock, 'route', '--detail', '--task', firstPrompt, '--loaded', 'setup-agent-skills'];
-        if (scenario.routingIntent) route.push('--intent', scenario.routingIntent);
+        // Compare each snapshot using its own supported selector, including pre-universal main.
+        const universal = existsSync(join(scripts, '../assets/capabilities.json'));
+        const route = [lock, 'route', '--detail', universal ? '--task' : '--query', firstPrompt, '--loaded', 'setup-agent-skills'];
+        if (universal && scenario.routingIntent) route.push('--intent', scenario.routingIntent);
         let selected = JSON.parse(checked(process.execPath, route, cwd));
-        if (selected.useProjectContext) {
+        if (!universal || selected.useProjectContext) {
           const { keys } = JSON.parse(checked(process.execPath, [join(scripts, 'detect-stack.mjs'), '--json'], cwd));
           if (keys.length) selected = JSON.parse(checked(process.execPath, [...route, ...keys], cwd));
         }
-        routeIntent = { mode: selected.intent, source: scenario.routingIntent ? 'fixture' : 'inferred' };
+        routeIntent = universal ? { mode: selected.intent, source: scenario.routingIntent ? 'fixture' : 'inferred' }
+          : { mode: null, source: 'legacy-query' };
         const { skills } = selected;
         const entries = JSON.parse(readFileSync(join(cwd, 'skills.lock'), 'utf8')).skills;
         for (const name of skills) {
@@ -255,6 +258,15 @@ function runLiveClient(clientId, clientCfg, model, prompt, cwd, cmdTemplate) {
   return spawnSync(clientCfg.cli, args, { cwd, encoding: 'utf8', timeout: 120_000, maxBuffer: 8 * 1024 * 1024 });
 }
 
+// A full cycle balances positions. An odd-sized design uses reversed rows in cycle two
+// to balance immediate predecessors as well. Two arms alternate AB / BA.
+function trialOrder(sources, round) {
+  const n = sources.length, shift = (round - 1) % n;
+  const order = Array.from({ length: n }, (_, i) =>
+    sources[(shift + (i % 2 ? Math.ceil(i / 2) : n - i / 2)) % n]);
+  return n % 2 && Math.floor((round - 1) / n) % 2 ? order.reverse() : order;
+}
+
 function main() {
   const { values } = parseArgs({
     options: {
@@ -265,6 +277,7 @@ function main() {
       baseline: { type: 'string' },
       bare: { type: 'boolean' },
       routed: { type: 'boolean' },
+      'paired-routed': { type: 'boolean' },
       'dry-run': { type: 'boolean' },
       'cmd-template': { type: 'string' },
     },
@@ -273,6 +286,9 @@ function main() {
   const clientCfg = clientMap[values.client];
   if (!clientCfg) throw new Error(`Unknown --client "${values.client}". Use codex|claude|gemini|generic`);
   if (!/^[1-9]$/.test(values.repeat)) throw new Error('--repeat must be 1..9');
+  if (values['paired-routed'] && (!values.baseline || values.bare || values.routed)) {
+    throw new Error('--paired-routed requires --baseline and cannot be combined with --bare or --routed');
+  }
   const chosenScenarios = values.scenario === 'all' ? Object.keys(scenarios) : [values.scenario];
   for (const name of chosenScenarios) {
     if (!Object.hasOwn(scenarios, name)) throw new Error(`Unknown scenario "${name}"`);
@@ -288,10 +304,12 @@ function main() {
       if (values.routed) sources.unshift({ variant: 'routed', source: root });
       if (values.baseline) sources.unshift({ variant: 'baseline', source: values.baseline });
       if (values.bare) sources.unshift({ variant: 'bare', source: null });
-      if (round % 2 === 0) sources.reverse();
-      for (const { variant, source } of sources) {
+      const arms = values['paired-routed'] ? [
+        { variant: 'baseline-routed', source: values.baseline }, { variant: 'routed', source: root },
+      ] : sources;
+      for (const { variant, source } of trialOrder(arms, round)) {
         const setupStart = performance.now();
-        const { cwd, installedSkills, skippedExternalSkills, routeIntent } = stageWorkspace(clientCfg, scenario, source, variant === 'routed');
+        const { cwd, installedSkills, skippedExternalSkills, routeIntent } = stageWorkspace(clientCfg, scenario, source, variant === 'routed' || variant === 'baseline-routed');
         const setupSeconds = Number(((performance.now() - setupStart) / 1000).toFixed(3));
         const row = { client: values.client, variant, scenario: name, round, installedSkills, skippedExternalSkills, setupSeconds, routeIntent };
         try {

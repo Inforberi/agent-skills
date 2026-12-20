@@ -248,12 +248,19 @@ function classifyTask(text, requested) {
   if (requested !== undefined && !modes.has(requested)) throw new Error('Unknown --intent: ' + requested);
   // A unicode word boundary avoids "edit" inside "credit" and supports Cyrillic stems.
   const word = pattern => new RegExp(String.raw`(?<![\p{L}\p{N}_])(?:${pattern})`, 'iu');
-  const normal = text.normalize('NFKC').toLowerCase().replace(/\s+/gu, ' ').trim();
+  const normal = text.normalize('NFKC').toLowerCase().replace(/[’‘]/gu, "'").replace(/[^\S\n]+/gu, ' ').trim();
   if (!normal) throw new Error('--task requires non-empty text');
-  const clauses = normal.split(/\s*(?:[,;!?\n]|\.\s+|\s(?:and|but|а|и)\s)\s*/u)
+  const clauses = normal.split(/\s*(?:[,;!?\n]|\.\s+|\s(?:but|а|но)\s|\s(?:and|и)\s(?=не\s|do not\s|don't\s|never\s|without\s))\s*/u)
     .filter(clause => clause && !new RegExp(hints.negatedStart, 'iu').test(clause));
+  const first = clauses[0] ?? '';
+  const image = modes.get('image');
+  // Advice can benefit from a specialist, but a text-only request must never
+  // recommend invoking a generator. Include constraints e.g. "don't edit the face".
+  const advisoryOnly = new RegExp(image.promptOnly, 'iu').test(first) && word(image.target).test(normal);
   let chosen = requested && modes.get(requested);
-  if (!chosen && !new RegExp(hints.directStart, 'iu').test(normal)) {
+  if (!chosen && advisoryOnly) chosen = image;
+  if (!chosen && new RegExp(modes.get('code').directException, 'iu').test(first)) chosen = modes.get('code');
+  if (!chosen && ![hints.directStart, hints.textOnlyStart].some(pattern => new RegExp(pattern, 'iu').test(first))) {
     for (const clause of clauses) {
       // Prefer the first requested artifact: "image of a website" vs "website for images".
       const candidates = hints.intents.flatMap(rule => {
@@ -277,7 +284,11 @@ function classifyTask(text, requested) {
   chosen ||= modes.get('direct');
   const keys = chosen.key ? [chosen.key] : [];
   if (chosen.id === 'code' && clauses.some(c => word(chosen.uiTarget).test(c))) keys.push('concern:ui');
-  return { intent: chosen.id, useProjectContext: chosen.id === 'code', keys, positiveQuery: clauses.join('; ') };
+  const positiveQuery = clauses.join('; ');
+  const flow = chosen.workflow;
+  const workflow = flow && flow.allOf.every(pattern => word(pattern).test(positiveQuery)) ? flow.skill : null;
+  return { intent: chosen.id, useProjectContext: chosen.id === 'code', keys, positiveQuery, workflow,
+    advisoryOnly: advisoryOnly && chosen.id === 'image' };
 }
 
 function routeSkills(approved, args, values) {
@@ -303,7 +314,9 @@ function routeSkills(approved, args, values) {
     }
   }
 
-  const creating = inferredKeys.some(key => key.startsWith('task:figma-') || key === 'task:code-connect' || (key === 'task:design-from-brief' && queryText.includes('без макета')));
+  if (task?.intent === 'design' && queryText.includes('figma') && !inferredKeys.some(key => key.startsWith('task:figma-'))
+      && /(?:create|design|создай|спроектируй)/u.test(queryText)) inferredKeys.push('task:figma-create');
+  const creating = task?.intent === 'design' || inferredKeys.some(key => key.startsWith('task:figma-') || key === 'task:code-connect' || (key === 'task:design-from-brief' && queryText.includes('без макета')));
   if (creating && inferredKeys.includes('task:build-from-design')) inferredKeys.splice(inferredKeys.indexOf('task:build-from-design'), 1);
   if (!creating && inferredKeys.includes('task:build-from-design') && inferredKeys.includes('task:design-from-brief')) {
     inferredKeys.splice(inferredKeys.indexOf('task:design-from-brief'), 1);
@@ -317,7 +330,9 @@ function routeSkills(approved, args, values) {
   const matches = allApproved
     .map((skill, idx) => {
       if (loaded.has(skill.name) || skill.explicit) return null;
-      let score = 0;
+      // A compound engineering risk can benefit from the bundled delivery workflow;
+      // explicit review/design/etc. triggers still rank above this fallback.
+      let score = task?.workflow === skill.name && skill.source === 'bundle' ? 4 : 0;
       for (const key of skill.keys) {
         if (changedSet.has(key)) score += 10;
         if (inferredSet.has(key)) score += 6;
@@ -338,7 +353,7 @@ function routeSkills(approved, args, values) {
     throw new Error('--limit must be a positive integer');
   }
 
-  if (!values.detail) {
+  if (!values.detail && !task) {
     const out = explicitLimit ? allMatchedNames.slice(0, explicitLimit) : allMatchedNames;
     console.log(JSON.stringify(out));
     return;
@@ -346,38 +361,56 @@ function routeSkills(approved, args, values) {
 
   let selected = matches;
   let capWarning = null;
-  if (explicitLimit !== null) {
+  if (explicitLimit !== null && !task) {
     if (matches.length > explicitLimit) {
       selected = matches.slice(0, explicitLimit);
       capWarning = `Matched ${matches.length} skills; capped to ${selected.length} (--limit ${explicitLimit})`;
     }
   } else {
-    const isTaskOrTool = skill => skill.keys.length > 0 && skill.keys.every(k => k.startsWith('task:') || k.startsWith('tool:'));
+    const isTaskOrTool = skill => task?.workflow === skill.name || (skill.keys.length > 0
+      && skill.keys.every(k => k.startsWith('task:') || k.startsWith('tool:')));
     const stackSelected = matches.filter(s => !isTaskOrTool(s)).slice(0, 2);
     const taskSelected = matches.filter(s => isTaskOrTool(s)).slice(0, 1);
-    const chosenSet = new Set([...stackSelected, ...taskSelected].map(s => s.name));
-    const queue = [...stackSelected, ...taskSelected];
-    while (queue.length) {
-      const current = queue.shift();
-      for (const req of current.requires ?? []) {
-        const dep = approved.get(req);
-        if (dep && !dep.explicit && !loaded.has(req) && !chosenSet.has(req)) {
-          chosenSet.add(req);
-          queue.push(dep);
+    const primary = new Set([...stackSelected, ...taskSelected].map(skill => skill.name));
+    const chosenSet = new Set();
+    const skipped = [];
+    // --task is a recommendation, not a catalog listing. Keep the same bounded answer
+    // with and without --detail; never recommend a parent without required companions.
+    for (const candidate of matches.filter(skill => primary.has(skill.name))) {
+      const group = new Set();
+      const queue = [candidate];
+      let complete = true;
+      while (queue.length) {
+        const current = queue.pop();
+        if (group.has(current.name) || chosenSet.has(current.name)) continue;
+        group.add(current.name);
+        for (const req of current.requires ?? []) {
+          if (loaded.has(req)) continue;
+          const dep = approved.get(req);
+          if (dep && !dep.explicit) queue.push(dep);
+          else if (task) complete = false;
         }
       }
+      if (!complete || (explicitLimit !== null && chosenSet.size + group.size > explicitLimit)) {
+        skipped.push(candidate.name);
+        continue;
+      }
+      for (const name of group) chosenSet.add(name);
     }
     const matchedNamesSet = new Set(allMatchedNames);
     const extraCompanions = [...chosenSet]
       .filter(name => !matchedNamesSet.has(name))
       .map(name => approved.get(name));
     selected = [...matches.filter(s => chosenSet.has(s.name)), ...extraCompanions];
-    if (matches.some(s => !chosenSet.has(s.name))) {
+    if (skipped.length) {
+      capWarning = 'Not selected (required companion unavailable or outside --limit): ' + skipped.join(', ');
+    } else if (matches.some(s => !chosenSet.has(s.name))) {
       capWarning = `Matched ${matches.length} skills; capped to ${selected.length} (max 2 stack + 1 task plus required companions)`;
     }
   }
 
   const selectedNames = new Set(selected.map(s => s.name));
+  if (!values.detail) return console.log(JSON.stringify([...selectedNames]));
   const deferredSkills = allMatchedNames.filter(name => !selectedNames.has(name));
   const selectedCoveredKeys = new Set(
     allApproved
@@ -392,7 +425,11 @@ function routeSkills(approved, args, values) {
   const deferredKeys = [...keys].filter(k => allCoveredKeys.has(k) && !selectedCoveredKeys.has(k)).sort();
   const uncoveredKeys = [...keys].filter(k => !allCoveredKeys.has(k)).sort();
   const discoveryQueries = routingConfig.discoveryQueries ?? {};
-  const integrations = [...new Set([...keys].flatMap(key => routingConfig.integrations?.[key] ?? []))];
+  // A deferred framework is not a request for its integration. Explicit task/tool
+  // hints may still identify native capabilities even without a bundled skill.
+  const integrationKeys = [...keys].filter(k => !task || inferredSet.has(k) || changedSet.has(k)
+    || selectedCoveredKeys.has(k) || k.startsWith('task:') || k.startsWith('tool:'));
+  const integrations = [...new Set(integrationKeys.flatMap(key => routingConfig.integrations?.[key] ?? []))];
   if (keys.has('task:build-from-design') && queryText.includes('figma')) integrations.push('figma-design-to-code');
   const suggestedFinds = uncoveredKeys.filter(key => !routingConfig.integrations?.[key]?.some(name => loaded.has(name))).map(key => {
     const query = discoveryQueries[key] ?? key.split(':')[1] ?? key;
@@ -400,7 +437,8 @@ function routeSkills(approved, args, values) {
   });
 
   console.log(JSON.stringify({
-    ...(task ? { intent: task.intent, useProjectContext: task.useProjectContext } : {}),
+    ...(task ? { intent: task.intent, useProjectContext: task.useProjectContext,
+      ...(task.advisoryOnly ? { advisoryOnly: true } : {}) } : {}),
     skills: selected.map(s => s.name),
     allMatched: allMatchedNames,
     deferredSkills,
@@ -408,7 +446,7 @@ function routeSkills(approved, args, values) {
     inferredKeys: [...new Set(inferredKeys)],
     uncoveredKeys,
     suggestedFinds,
-    integrations: integrations.filter(name => !loaded.has(name)),
+    integrations: task?.advisoryOnly ? [] : integrations.filter(name => !loaded.has(name)),
     capWarning,
   }, null, 2));
 }

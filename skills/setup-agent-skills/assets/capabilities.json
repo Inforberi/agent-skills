@@ -2,27 +2,35 @@
   "version": 1,
   "note": "Local routing hints, not a classifier, an installation policy, or a tool availability check. Rules describe a requested action and its artifact, not general topic mentions. First eligible clause wins; use --intent for explicit selection.",
   "directStart": "^(?:(?:please|пожалуйста)\\s+)?(?:translate|переведи|перевод слова|что значит|что означает|что такое|what is|define|explain the term|объясни термин)(?:\\s|$)",
-  "negatedStart": "^(?:(?:please|пожалуйста)\\s+)?(?:не\\s|без\\s|do not\\s|don't\\s|never\\s|without\\s|no\\s)",
+  "negatedStart": "^(?:(?:пожалуйста|please|мне|нам|я|мы|i|we|you|also|также|please also)\\s+)*(?:не\\s|без\\s|do not\\s|don't\\s|should not\\s|shouldn't\\s|never\\s|without\\s|no\\s)",
   "intents": [
     {
       "id": "code",
-      "action": "реализу|исправ|почин|добав|созда|сдела|напиш|сверста|верста|перепиш|провер|обнов|отрефактор|протест|отлад|почист|ускор|разработ|implement|fix|debug|refactor|write|update|add|build|create|test|review|verify|audit|optimi|change|design|измени|определи|запиши|запусти|сохрани|собери|run|diagnose|build|перенеси|переведи макет|convert|поменяй|смени|замени",
-      "target": "код(?:а|е|ом|у)?(?![а-яa-z])|компонент|репозитор|верстк|вёрстк|интерфейс|экран|баг|эндпоинт|миграци|линтер|функци[юяи]|модул|инфраструктурный стек|экспорт[а-я]* [a-z_]|метод(?![а-яa-z])|контроллер|маршрут api|обработчик|запрос sql|схему бд|сайт|кнопк|форму|сервис|скрипт|frontend|backend|(?<!\\w)(?:endpoint|module|component|codebase|code|function|api|css|ui|sql|typescript|react|svelte|postgres|golang|nextjs|next\\.js|bug|button|web app|website|migration|middleware|monorepo|repo|route handler|playwright)(?!\\w)|[a-z_$][\\w$-]*(?:\\.[\\w$-]+)*\\.(?:[cm]?[jt]sx?|go|rs|py|svelte|css)\\b|[a-z_$][a-z0-9_$]*\\([^)]{0,80}\\)|(?<!\\w)(?:handler|test suite|plugin|unit test|regression test)(?!\\w)",
+      "action": "реализу|исправ|почин|добав|созда|сдела|напиш|сверста|верста|перепиш|провер|обнов|отрефактор|протест|отлад|почист|ускор|разработ|implement|fix|debug|refactor|write|update|add|build|create|test|review|verify|audit|optimi|change|design|измени|определи|запиши|запусти|сохрани|собери|run|diagnose|build|перенеси|переведи макет|convert|поменяй|смени|замени|edit",
+      "target": "код(?:а|е|ом|у)?(?![а-яa-z])|компонент|репозитор|верстк|вёрстк|интерфейс|экран|баг|эндпоинт|миграци|линтер|функци[юяи]|модул|инфраструктурный стек|экспорт[а-я]* [a-z_]|метод(?![а-яa-z])|контроллер|маршрут api|обработчик|запрос sql|схему бд|сайт|кнопк|форму|сервис|скрипт|frontend|backend|(?<!\\w)(?:endpoint|module|component|codebase|code|function|api|css|ui|sql|typescript|react|svelte|postgres|golang|nextjs|next\\.js|bug|button|web app|website|migration|middleware|monorepo|repo|route handler|playwright)(?!\\w)|[a-z_$][\\w$-]*(?:\\.[\\w$-]+)*\\.(?:[cm]?[jt]sx?|go|rs|py|svelte|css)\\b|[a-z_$][a-z0-9_$]*\\([^)]{0,80}\\)|(?<!\\w)(?:handler|test suite|plugin|unit test|regression test)(?!\\w)|dispatcher(?!\\w)|диспетчер",
       "phrases": "код-ревью|аудит кода|code review|pr review|mockup to code|fix (?:a |the )?bug|проверь в браузере|browser check|сверста[йть]|макет [а-яa-z ]{0,30}в код|(?:mockup|figma design) to code",
-      "uiTarget": "кнопк|интерфейс|экран|верстк|вёрстк|сверста|фронтенд|(?<!\\w)(?:ui|css|frontend|button|react|svelte|layout|web page)(?!\\w)|компонент загрузки|компонент формы|upload component"
+      "uiTarget": "кнопк|интерфейс|экран|верстк|вёрстк|сверста|фронтенд|(?<!\\w)(?:ui|css|frontend|button|react|svelte|layout|web page)(?!\\w)|компонент загрузки|компонент формы|upload component",
+      "directException": "^(?:переведи|translate)\\s+(?:этот |the |a )?(?:макет|figma(?: design)?|mockup)\\s+[^«»\\x22\\n]{0,40}?(?:в (?:код|html|jsx)|(?:in)?to (?:code|html|jsx))(?![\\p{L}])",
+      "workflow": {
+        "skill": "deliver-feature",
+        "allOf": [
+          "конкурентн|параллельн|гонк[аиу]|одновременн|concurren|race condition|parallel",
+          "идемпотент|дедуплик|повтор после|к[эе]широван|блокировк|транзакц|idempoten|deduplic|retry|cach(?:e|ing)|lock(?:ing)?\\b|transaction"
+        ]
+      }
     },
     {
       "id": "research",
       "key": "task:research-evidence",
       "action": "провер|найд|найти|исследу|сверь|изуч|проанализир|сравни|подтверд|оцени|разбери|проконсультиру|review|research|verify|investigate|check|find|source|compare|fact.check|is it legal",
-      "target": "источник|первоисточник|достоверност|доказательств|закон|юридич|правов|юрисдикц|судебн|норматив|договор|законодательств|ссылк. на норм|legislat|jurisdiction|statut|legal|primary sources|evidence|case law|court ruling|claims?\\b|цен[ауые]|стоимост|актуальн[а-я]* предложени|действующ[а-я]* предложени|(?<!\\w)(?:prices?|current offers?|available deals?)(?!\\w)",
+      "target": "источник|первоисточник|достоверност|доказательств|закон|юридич|правов|юрисдикц|судебн|норматив|договор|законодательств|ссылк. на норм|legislat|jurisdiction|statut|legal|primary sources|evidence|case law|court ruling|claims?\\b|цен[ауые]|стоимост|актуальн[а-я]* предложени|действующ[а-я]* предложени|(?<!\\w)(?:prices?|current offers?|available deals?)(?!\\w)|contract(?!\\w)|лицензи",
       "phrases": "фактчек|фактчекни|fact.check|какие законы|какой закон|законно ли|правомерно ли|is it legal"
     },
     {
       "id": "document",
       "key": "task:document-data",
-      "action": "состав|созда|подготов|преобраз|отредакт|собери|исправ|напиш|сверь|сдела|обработ|объедин|заполн|сведи|построй|рассчита|проанализир|подсчита|convert|draft|create|prepare|transform|reconcile|clean|merge|edit|summari|aggregate|build|calculate|analy[sz]e",
-      "target": "таблиц|таблич|документ|презентаци|отч[её]т|договор|записк|резюме|инвойс|накладн|csv|xlsx|docx|spreadsheet|document|workbook|presentation|invoice|contract|report"
+      "action": "состав|созда|подготов|преобраз|отредакт|собери|исправ|напиш|сверь|сдела|обработ|объедин|заполн|сведи|построй|рассчита|проанализир|подсчита|convert|draft|create|prepare|transform|reconcile|clean|merge|edit|summari|aggregate|build|calculate|analy[sz]e|соедини|сравни|сопоставь|compare",
+      "target": "таблиц|таблич|документ|презентаци|отч[её]т|договор|записк|резюме|инвойс|накладн|csv|xlsx|docx|spreadsheet|document|workbook|presentation|invoice|contract|report|pdf(?!\\w)"
     },
     {
       "id": "3d",
@@ -33,14 +41,15 @@
     {
       "id": "image",
       "key": "task:visual-assets",
-      "action": "созда|сгенериру|отрису|нарису|отредактиру|смени|замени|убери|удали|поменяй|обработа|обработай|измени|вырежи|дорисуй|edit|generate|create|draw|paint|illustrate|remove|replace|change|retouch|crop",
+      "action": "созда|сгенериру|отрису|нарису|отредактиру|смени|замени|убери|удали|поменяй|обработа|обработай|измени|вырежи|дорисуй|edit|generate|create|draw|paint|illustrate|remove|replace|change|retouch|crop|сделай",
       "target": "фотограф|фото|изображени|картинк|иллюстрац|портрет|логотип|аватар|постер|рисунок|(?<!\\w)(?:photos?|photograph|pictures?|images?|illustration|portrait|artwork|thumbnail|logo|poster)(?!\\w)",
       "phrases": "сгенерируй фото|ретушир",
       "standalone": "нарисуй|убери фон|remove background",
       "contextual": {
         "action": "(?:поменяй|смени|замени|измени|сделай) (?:только )?фон|(?:change|replace|edit) (?:only )?(?:the )?background",
         "context": "лицо|лица|лице|портрет|фото|face(?!\\w)|facial features|portrait"
-      }
+      },
+      "promptOnly": "^(?:(?:please|пожалуйста)\\s+)?(?:(?:напиши|подготовь|составь|сделай|дай)\\s+(?:(?:мне|только|короткий|рабочий|готовый|подробный|хороший|лучший)\\s+)*(?:промпт|промт)|(?:write|draft|give me|prepare|create)\\s+(?:(?:a|an|the|only|short|working|concise|brief|detailed|good|best)\\s+)*prompt)(?![\\p{L}])"
     },
     {
       "id": "general",
@@ -49,7 +58,8 @@
     },
     {
       "id": "design",
-      "phrases": "спроектируй интерфейс|создай (?:новый экран|макет в figma|прототип в figma)|(?:create|design) (?:a (?:mockup|prototype) in |in )figma|макет в figma|ревью макета|редизайн макета|проведи design critique|спроектируй дизайн-систему"
+      "phrases": "спроектируй интерфейс|создай (?:новый экран|макет в figma|прототип в figma)|(?:create|design) (?:a (?:mockup|prototype) in |in )figma|макет в figma|ревью макета|редизайн макета|проведи design critique|спроектируй дизайн-систему|(?:create|design) (?:a |an |the )?figma (?:prototype|mockup|library)"
     }
-  ]
+  ],
+  "textOnlyStart": "^(?:(?:please|пожалуйста)\\s+)?(?:(?:напиши|подготовь|составь|сделай|дай)\\s+(?:(?:мне|только|короткий|подробный|хороший|лучший)\\s+)*(?:промпт|промт|статью|описание|инструкцию)|(?:write|draft|give me|prepare|create)\\s+(?:(?:a|an|the|only|short|brief|detailed|good|best)\\s+)*(?:prompt|article|description|instructions)|(?:read the docs|explain) on how to)(?![\\p{L}])"
 }
