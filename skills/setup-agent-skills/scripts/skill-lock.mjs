@@ -442,6 +442,47 @@ function classifyTask(text, requested, changedKeys) {
     profile, clarification: clarify ? entry.question : null, advisoryOnly: advisoryOnly && chosen.id === 'image' };
 }
 
+// A scanner key describes the checkout, not necessarily this change. Narrow the
+// ambient specialties using the requested surface; never filter explicit changes.
+// No extra filesystem walk, manifest reads, or always-loaded instructions.
+function codeSpecialties(task, ambient, changed) {
+  const q = task.positiveQuery;
+  const explicit = new Set(changed);
+  const ui = task.keys.includes('concern:ui') || explicit.has('concern:ui');
+  const data = /(?<![\p{L}\p{N}_])(?:sql\b|postgres(?:ql)?\b|database\b|schema migration|db\b|pgx\b|бд(?![а-я])|баз[аеуы] данных|миграци[а-я]* (?:схем|таблиц|данных)|запрос[а-я]* к баз)/iu.test(q)
+    || changed.some(k => k.startsWith('db:') || k.startsWith('orm:') || k === 'concern:data');
+  // “Preserve the public API” is equally normal in a parser or math library.
+  // An API implementation target or a network boundary is different evidence.
+  const api = /(?<![\p{L}\p{N}_])(?:rest(?:ful)?|web|service|server|network) api\b|\bapi(?: endpoints?| routes?| handlers?| gateway| server| service|\/\w)|\b(?:implement|build|create) (?:a |an |the )?(?:new )?api\b|(?:реализуй|создай|разработай) (?:новый )?api\b/iu.test(q);
+  const backend = api || data || /(?<![\p{L}\p{N}_])(?:backend|back-end|http\b|https\b|grpc\b|endpoint|handler\b|middleware|server\b|worker\b|goroutine|channel\b|concurren|parallel|data race|race condition|deadlock|mutex|cancel(?:lation)?\b|timeout\b|io\.(?:reader|writer|copy|readall)|i\/o\b|file i\/o|network\b|б[эе]кенд|эндпоинт|обработчик|сервер|горути|конкурентн|параллельн|блокировк|чтени[ея] файл|запис[ьи] (?:в )?файл|ввод[-/]вывод)/iu.test(q)
+    || task.contextLevel === 'extended' || explicit.has('concern:concurrency');
+  // Don't borrow an arbitrary language, database or web framework from siblings.
+  const candidates = [...ambient, ...changed];
+  const unique = (key, family) => !candidates.some(k => k !== key && family(k));
+  const web = k => ['framework:nextjs','framework:sveltekit'].includes(k);
+  const next = /\b(?:next\.?js|app router|pages router|react)\b/iu.test(q);
+  const svelte = /\bsvelte(?:kit)?\b/iu.test(q);
+  const db = k => k.startsWith('db:');
+  const oneGo = task.keys.includes('lang:go') || /\b(?:golang|go)\b/iu.test(q)
+    || (!ui && unique('lang:go', k => k.startsWith('lang:')));
+  return key => {
+    if (key === 'concern:ui') return ui;
+    if (key === 'lang:go') return backend && oneGo;
+    if (key.startsWith('framework:') || db(key) || key.startsWith('orm:')) {
+      const name = key.split(':')[1];
+      const named = new RegExp('(?<![\\p{L}\\p{N}_])' + escapeRegex(name) + '(?![\\p{L}\\p{N}_])', 'iu').test(q);
+      if (named || (key === 'db:postgresql' && /\b(?:postgres|pgx)\b/iu.test(q))) return true;
+      if (web(key)) {
+        if (next || svelte) return key === 'framework:nextjs' ? next : svelte;
+        return ui && unique(key, web);
+      }
+      if (db(key)) return data && unique(key, db);
+      return false;
+    }
+    return true;
+  };
+}
+
 function routeSkills(approved, args, values) {
   let changedArgKeys = values['changed-key'] ?? [];
   if (args.some(key => !stackKey.test(key)) || changedArgKeys.some(key => !stackKey.test(key))) {
@@ -455,14 +496,25 @@ function routeSkills(approved, args, values) {
   // Actual change keys and explicit task triggers still participate in scoring.
   if (task?.isolatedStack && !task.packageScope) args = [];
   if (task?.packageScope) args = args.filter(key => task.packageScope.allowed?.includes(key));
+  const relevant = task?.useProjectContext ? codeSpecialties(task, args, changedArgKeys) : null;
+  if (relevant) args = args.filter(relevant);
   const routingConfig = JSON.parse(readFileSync(triggersFile, 'utf8'));
   const queryText = task ? ((task.useProjectContext || task.intent === 'design') ? task.positiveQuery : '') : (values.query ?? '').toLowerCase();
-  const inferredKeys = [...(task?.keys ?? [])];
+  const inferredKeys = (task?.keys ?? []).filter(key => !relevant || relevant(key));
 
   if (queryText) {
     for (const rule of routingConfig.queryTriggers ?? []) {
       // A software request about image handling is not an image-generation request.
       if (task?.intent === 'code' && rule.key === 'task:visual-assets') continue;
+      // Parsers and authentication also have tokens. “Theme” or bare “токены”
+      // is design evidence only when the requested/changed surface really is UI.
+      if (task?.intent === 'code' && rule.key === 'task:design-system') {
+        if (/(?<![\p{L}\p{N}_])(?:design[- ](?:tokens?|systems?)\b|дизайн[- ](?:токен|систем)|токен[а-яё]* дизайн|темизаци|цветов[а-яё]+ токен)/iu.test(queryText)) {
+          inferredKeys.push(rule.key);
+          continue;
+        }
+        if (!inferredKeys.includes('concern:ui') && !changedArgKeys.includes('concern:ui')) continue;
+      }
       if (rule.terms.some(term => matchesTerm(queryText, term))) {
         inferredKeys.push(rule.key);
       }

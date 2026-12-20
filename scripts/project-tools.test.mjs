@@ -94,6 +94,31 @@ test('detects staged, unstaged and untracked changes in the requested scope', t 
   assert.deepEqual(stack(project, 'web').concerns, ['ui']);
 });
 
+test('a clean library with HTML documentation is not a UI change; actual UI evidence still routes', t => {
+  const project = fixture(t);
+  project.git('init');
+  project.put('include/format.hpp', 'struct format {};\n');
+  project.put('docs/index.html', '<title>Format reference</title>\n');
+  project.git('add', '.');
+  project.git('-c','user.name=Fixture','-c','user.email=fixture@example.invalid','-c','commit.gpgSign=false','commit','-qm','seed');
+  const router = fileURLToPath(new URL('../skills/setup-agent-skills/scripts/skill-lock.mjs', import.meta.url));
+  const route = (q, ...args) => {
+    const r = project.run(router,'route','--task',q,'--intent','code', ...args);
+    assert.equal(r.status, 0, r.stderr);
+    return JSON.parse(r.stdout);
+  };
+  const clean = stack(project);
+  assert.ok(clean.keys.includes('concern:ui'));
+  assert.deepEqual(clean.context.changedKeys, []);
+  assert.deepEqual(route('Fix C++ serialization of a local class using macros', ...clean.keys), []);
+  assert.deepEqual(route('Fix the CSS button alignment', ...clean.keys), ['product-ui']);
+  assert.deepEqual(route('Edit docs/index.html', ...clean.keys), ['product-ui']);
+  project.put('docs/index.html', '<title>Updated</title>\n');
+  const diff = stack(project, 'docs/index.html');
+  assert.ok(diff.context.changedKeys.includes('concern:ui'));
+  assert.deepEqual(route('Apply the requested modification', ...diff.context.changedKeys.flatMap(k => ['--changed-key',k])), ['product-ui']);
+});
+
 test('scans mixed staged and unstaged batches without confusing paths and source types', t => {
   const project = fixture(t);
   project.git('init');

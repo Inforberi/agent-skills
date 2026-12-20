@@ -173,7 +173,7 @@ test('target language vs target code and Figma design vs implementation', t => {
 test('task list and detail recommend the same bounded set; --limit cannot split a dependency', t => {
   const { run, route } = fixture(t);
   const stack = ['lang:go', 'db:postgresql', 'framework:nextjs', 'framework:sveltekit'];
-  const q = 'Fix the bug in the handler';
+  const q = 'Fix the Go handler for PostgreSQL, Next.js and SvelteKit';
   const detail = route(q, ...stack);
   assert.deepEqual(JSON.parse(run('--task', q, ...stack).stdout), detail.skills);
   assert.ok(detail.skills.length <= 2 && detail.deferredSkills.length >= 2);
@@ -263,10 +263,10 @@ test('scoped code still gets relevant checks and specialists for review or high-
   // The actual change touches the security boundary, not just a repo that happens to contain one.
   const change = route('Fix the handler. Only edit api.go.', 'lang:go','db:postgresql','--changed-key','concern:security');
   assert.equal(change.contextLevel, 'extended');
-  assert.deepEqual(new Set(change.skills), new Set(['go-backend','postgresql','deliver-feature']));
+  assert.deepEqual(new Set(change.skills), new Set(['go-backend','deliver-feature']));
   const ambient = route('Fix the handler. Only edit api.go.', 'lang:go','concern:security');
   assert.equal(ambient.contextLevel, 'local');
-  const review = route('Code review for an authorization change across services', 'lang:go', 'db:postgresql');
+  const review = route('Code review for an authorization change across services using PostgreSQL', 'lang:go', 'db:postgresql');
   assert.equal(review.contextLevel, 'extended');
   assert.deepEqual(new Set(review.skills), new Set(['go-backend','postgresql','code-review']));
 });
@@ -399,9 +399,63 @@ test('verified paths and package identities retain local UI/Go dependencies, not
   writeFileSync(join(cwd, 'go.mod'), 'module example.net/Freight/v2\n\nrequire (\n github.com/jackc/pgx/v5 v5.7.0\n)\n');
   const go = route('Исправь ошибку Freight-энкодера: неверный результат.', ...stack);
   assert.equal(go.intent, 'code');
-  assert.deepEqual(new Set(go.skills), new Set(['go-backend','postgresql']));
+  assert.deepEqual(go.skills, []);
+  assert.deepEqual(new Set(route('Fix Freight: correct the SQL query in the worker', ...stack).skills),
+    new Set(['go-backend','postgresql']));
   writeFileSync(join(cwd, 'go.mod'), 'module example.net/Freight/v2\nrequire github.com/jackc/pgx/v5 v5.7.0 // indirect\n');
-  assert.deepEqual(route('Fix Freight', ...stack).skills, ['go-backend']);
+  assert.deepEqual(route('Fix Freight', ...stack).skills, []);
+  assert.deepEqual(route('Fix Freight: correct the SQL query in the worker', ...stack).skills, ['go-backend']);
+});
+
+test('a language or web dependency is not a task: local code skips unrelated specialties', t => {
+  const { cwd, route } = fixture(t);
+  const ambient = ['lang:go','lang:typescript','framework:nextjs','framework:sveltekit','db:postgresql','concern:ui'];
+  writeFileSync(join(cwd, 'go.mod'), 'module example.net/palette\n');
+  writeFileSync(join(cwd, 'encode.go'), 'package palette\n');
+  writeFileSync(join(cwd, 'package.json'), '{"name":"painter","dependencies":{"next":"1","pg":"1"}}');
+  writeFileSync(join(cwd, 'matrix.ts'), '');
+  for (const q of [
+    'Fix the C++ macro: retain order on serialization', 'Fix the struct layout in the C++ parser',
+    'Исправь функцию разбора на Python', 'Fix matrix.ts: use integer arithmetic',
+    'Fix encode.go: round decimals. Preserve the public API', 'Fix Palette: preserve negative zero and keep API compatibility',
+    'Исправь декодер на Go, не меняй API и HTTP-обработчик',
+  ]) {
+    const r = route(q, '--intent', 'code', ...ambient);
+    assert.deepEqual(r.allMatched, [], q);
+    assert.deepEqual(r.integrations, [], q);
+  }
+  for (const q of ['Fix Palette: propagate context cancellation in the worker',
+    'Fix encode.go: handle a partial write in io.Writer', 'Fix Palette: resolve a data race',
+    'Fix Palette: create an API for order status']) {
+    assert.deepEqual(route(q, ...ambient).skills, ['go-backend'], q);
+  }
+  for (const [q, framework] of [['Fix the React button layout','nextjs'], ['Fix a Svelte button','sveltekit']]) {
+    assert.deepEqual(new Set(route(q, ...ambient).skills), new Set(['product-ui',framework]), q);
+  }
+  // Changed scope is an explicit override. A clean checkout is not.
+  for (const [key, expected] of [['lang:go',['go-backend']], ['db:postgresql',['postgresql']],
+    ['concern:ui',['product-ui','nextjs']], ['framework:nextjs',['nextjs']]]) {
+    assert.deepEqual(route('Fix matrix.ts', ...ambient, '--changed-key',key).skills, expected, key);
+  }
+});
+
+test('syntax tokens and escaping are not a screen or design system', t => {
+  const { cwd, route, run } = fixture(t);
+  const q = 'Оптимизируй код inline-токенизатора Marked: не выполняй регулярные выражения, если по первому символу оставшегося текста уже невозможно получить соответствующий токен. Уменьши лишние вызовы regex на смешанном Markdown (ссылки, теги, backtick, разрывы строк, экранирование, зачёркивание, autolink). Сохрани абсолютно те же HTML, токены и семантику режимов GFM, pedantic, breaks, ссылки/refs, расширения токенизатора, публичный API. Воспроизведи результат до и после на одинаковых входах, не заявляй ускорение без измерения; предпочтительна проверяемая статистика вызовов regex или одинаковый замер времени. Минимальная правка без новых постоянных тестовых файлов.';
+  for (const flags of [[], ['--intent','code']]) {
+    const r = route(q, ...flags, 'concern:ui','lang:typescript');
+    assert.equal(r.intent, 'code');
+    assert.deepEqual(r.allMatched, []);
+  }
+  for (const positive of ['Исправь токены на экране настроек', 'Исправь функцию: обнови дизайн-токены',
+    'Update design tokens in the module', 'Добавь темизацию в модуль']) {
+    assert.ok(route(positive, '--intent','code').skills.includes('design-system'), positive);
+  }
+  assert.ok(route('Исправь токены', '--intent','code', '--changed-key','concern:ui').skills.includes('design-system'));
+  writeFileSync(join(cwd, 'skills.lock'), readFileSync(seed));
+  const legacy = run('--query','токены');
+  assert.equal(legacy.status, 0, legacy.stderr);
+  assert.deepEqual(JSON.parse(legacy.stdout), ['design-system']);
 });
 
 test('named repairs use the nearest eligible scope without scanning outside or following symlinks', t => {
