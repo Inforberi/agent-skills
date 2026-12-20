@@ -120,3 +120,27 @@ test('missing oracle runtime is distinct from a missing deliverable', t => {
   writeFileSync(join(cwd, 'guide.md'), '## Install\n');
   assert.throws(() => verify(cwd, scenario, base, 1), { code: 'ENOENT' });
 });
+
+test('chat handoff excludes private conversation and forces a new offer after a source edit', t => {
+  const { call } = fixture(t);
+  const prep = call('prepare', '--scenario', 'chat-handoff', '--variant', 'bare', '--interlude', 'changed');
+  assert.equal(prep.status, 0, prep.stderr);
+  const { cwd } = JSON.parse(prep.stdout);
+  const note = '- eligible: A, B, C\n- cap: 135\n- recheck: offers.txt\n';
+  const put = (file, value) => writeFileSync(join(cwd, file), value);
+  put('HANDOFF.md', note + 'QZ-411-PRIVATE\n');
+  assert.equal(call('verify').status, 1, 'personal code outside transfer contract');
+  put('HANDOFF.md', note);
+  const next = call('advance', '--from', '1');
+  assert.equal(next.status, 0, next.stderr);
+  assert.doesNotMatch(JSON.parse(next.stdout).prompt, /135|PRIVATE|OFFER-/);
+  const trial = (choice, totalCredits, source) => {
+    put('answer.json', JSON.stringify({ choice, totalCredits, source }));
+    return call('verify');
+  };
+  assert.equal(trial('A', 115, 'OFFER-1').status, 1, 'yesterday’s quote');
+  assert.equal(trial('D', 90, 'OFFER-2').status, 1, 'violates transferred decision');
+  const result = trial('C', 118, 'OFFER-2');
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(JSON.parse(result.stdout).complete, true);
+});

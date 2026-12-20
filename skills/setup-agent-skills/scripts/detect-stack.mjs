@@ -1,7 +1,7 @@
 import { hashFile } from './worktree.mjs';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { accessSync, constants, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmdirSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
+import { accessSync, closeSync, constants, existsSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readSync, readdirSync, renameSync, rmdirSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { delimiter, join, posix, relative, resolve, sep } from 'node:path';
 import { parseArgs } from 'node:util';
 
@@ -80,6 +80,29 @@ function read(root, path) {
   }
 }
 
+// Recognize exported Designer / EDT headers, not every file named Configuration.xml.
+// Configuration exports can be large: sample only their opening bytes, never resolve XML entities.
+const onecName = /(?:^|\/)Configuration\.(?:xml|mdo)$/;
+const bslFile = /\.bsl$/i;
+const manifestDir = file => /(?:^|\/)Configuration\/Configuration\.mdo$/.test(file)
+  ? posix.dirname(posix.dirname(file)) : posix.dirname(file);
+function onecManifest(root, file) {
+  const path = resolve(root, file);
+  let fd;
+  try {
+    if (!lstatSync(path).isFile()) return false;
+    fd = openSync(path, 'r');
+    const buf = Buffer.alloc(8192);
+    const header = buf.toString('utf8', 0, readSync(fd, buf, 0, buf.length, 0))
+      .replace(/^\s*(?:<\?xml\s[^?]*\?>\s*)?/, '');
+    if (file.endsWith('.mdo')) return /^<mdclass:Configuration\b[^>]*\sxmlns:mdclass=(["'])http:\/\/g5\.1c\.ru\/v8\/dt\/metadata\/mdclass\1(?:\s|\/?>)/.test(header);
+    return /^<MetaDataObject\b[^>]*\sxmlns=(["'])http:\/\/v8\.1c\.ru\/8\.3\/MDClasses\1[^>]*>\s*<Configuration(?:\s|>)/.test(header);
+  } catch (error) {
+    if (error.code === 'ENOENT') return false;
+    throw error;
+  } finally { if (fd !== undefined) closeSync(fd); }
+}
+
 function packageJson(contents) {
   try {
     return JSON.parse(contents) ?? {};
@@ -156,6 +179,7 @@ function inspect(file, path, text, files, readText) {
   const version = (pattern) => text.match(pattern)?.[1] ?? null;
 
   if (marker === 'pubspec.yaml' && /^\s*flutter\s*:/m.test(text)) stacks.flutter = null;
+  if (onecName.test(marker)) stacks['1c'] = null; // Only validated configuration headers reach inspect().
   if (marker === 'go.mod') stacks.go = version(/^go\s+(\S+)/m);
   if (languageMarkers.has(marker)) stacks[languageMarkers.get(marker)] = null;
   if (marker === 'Cargo.toml') stacks.rust = version(/^rust-version\s*=\s*"([^"]+)"/m);
@@ -317,9 +341,9 @@ function parsePorcelainZ(raw) {
   return dirty;
 }
 
-function computeFingerprint(root, repository, scopes, files, knownMarker, checkTools) {
+function computeFingerprint(root, repository, scopes, files, knownMarker, checkTools, onecManifests) {
   const hash = createHash('sha256');
-  hash.update(JSON.stringify({ version: 4, scopes, checkTools: Boolean(checkTools) }));
+  hash.update(JSON.stringify({ version: 5, scopes, checkTools: Boolean(checkTools) }));
   if (repository) {
     try {
       hash.update(git(['rev-parse', '--verify', 'HEAD'], root));
@@ -345,7 +369,8 @@ function computeFingerprint(root, repository, scopes, files, knownMarker, checkT
   }
   for (const file of [...files].sort()) {
     hash.update(file + '\0');
-    if (knownMarker(file) || kubeManifest.test(file)) {
+    if (onecManifests.has(file)) hash.update('onec-configuration\0'); // Only marker presence affects the snapshot.
+    else if (knownMarker(file) || kubeManifest.test(file)) {
       try {
         const abs = resolve(root, file);
         if (lstatSync(abs).isFile()) hashFile(hash, abs);
@@ -409,9 +434,12 @@ function main() {
     || scopes.some(scope => /(?:^|\/)(?:fixtures|__fixtures__)(?:\/|$)/.test(scope) && inScope(file, scope));
   const files = new Set([...tracked, ...untracked].filter(included));
   const marker = /(?:^|\/)(?:AGENTS\.md|go\.mod|Cargo\.toml|\.?pytest\.ini|setup\.cfg|tox\.ini|pyproject\.toml|requirements(?:-[\w-]+)?\.txt|pom\.xml|build\.gradle(?:\.kts)?|[^/]+\.csproj|composer\.json|mix\.exs|package\.json|GNUmakefile|[Mm]akefile|\.?[Jj]ustfile|Taskfile\.ya?ml|schema\.prisma|sqlc\.ya?ml|tailwind\.config\.[\w]+|tokens\.css|(?:docker-)?compose(?:[.-][\w-]+)?\.ya?ml)$/;
-  const isKnownMarker = file => otherCI.test(file) || languageMarkers.has(posix.basename(file)) || marker.test(file) || extraMarkers.test(file) || /^\.github\/workflows\/[^/]+\.ya?ml$/.test(file) || /(?:^|\/)[^/]+\.tf$/i.test(file);
+  const onecManifests = new Set([...files].filter(file => onecName.test(file)
+    && (!scopes.length || scopes.some(scope => inScope(file, scope) || inScope(scope, manifestDir(file))))
+    && onecManifest(root, file)));
+  const isKnownMarker = file => onecManifests.has(file) || otherCI.test(file) || languageMarkers.has(posix.basename(file)) || marker.test(file) || extraMarkers.test(file) || /^\.github\/workflows\/[^/]+\.ya?ml$/.test(file) || /(?:^|\/)[^/]+\.tf$/i.test(file);
   const scopeKey = JSON.stringify({ scopes, checkTools: Boolean(values['check-tools']) });
-  const cacheKey = values['checks-only'] ? null : computeFingerprint(root, repository, scopes, files, isKnownMarker, values['check-tools']);
+  const cacheKey = values['checks-only'] ? null : computeFingerprint(root, repository, scopes, files, isKnownMarker, values['check-tools'], onecManifests);
   const cachedResult = cacheKey && readStackCache(root, scopeKey, cacheKey);
   if (cachedResult) {
     if (values.write) writeSnapshot(root, cachedResult);
@@ -430,10 +458,10 @@ function main() {
   for (const file of [...files].sort()) {
     const known = isKnownMarker(file);
     if (!known && !kubeManifest.test(file)) continue;
-    const path = file.startsWith('.github/workflows/') || otherCI.test(file) ? '.' : posix.dirname(file);
+    const path = file.startsWith('.github/workflows/') || otherCI.test(file) ? '.' : manifestDir(file);
     if (scopes.length && !scopes.some(scope => inScope(path, scope) || inScope(scope, path))) continue;
-    const text = read(root, file);
-    if (!text && (!/^(?:\.pytest\.ini|pytest\.ini)$/.test(posix.basename(file)) || !existsSync(join(root, file)))) continue;
+    const text = onecManifests.has(file) ? '' : read(root, file);
+    if (!text && !onecManifests.has(file) && (!/^(?:\.pytest\.ini|pytest\.ini)$/.test(posix.basename(file)) || !existsSync(join(root, file)))) continue;
     const { stacks, installed, checks, layers, priority, unresolvedCI, manual, workspaceChecks } = inspect(file, path, text, files, name => read(root, name));
     if (!known && !Object.keys(stacks).length) continue;
     const previous = modules.get(path) ?? { path, stacks: {}, checks: [], layers: [], markers: [] };
@@ -469,6 +497,7 @@ function main() {
   const dependencyChanges = [];
   const inspectPath = file => {
     changedPaths.add(file);
+    if (bslFile.test(file) || onecManifests.has(file)) changedKeys.add('lang:1c');
     if (ui.test(file)) concerns.add('ui');
     if (data.test(file)) concerns.add('data');
     if (!source.test(file)) return null;
@@ -543,6 +572,7 @@ function main() {
   const layers = new Set([...modules.values()].flatMap(module => module.layers));
   for (const file of files) {
     if (!touches(file)) continue;
+    if (bslFile.test(file)) stacks.add('1c'); // A loose BSL source identifies its language, not a platform release or a check.
     if (ui.test(file)) layers.add('ui');
     if (data.test(file)) layers.add('data');
   }
@@ -555,7 +585,7 @@ function main() {
   const appCount = moduleList.filter(module => Object.keys(module.stacks).some(stack => !/^(?:ci|infra|tool):/.test(technologyKeys.get(stack) ?? ''))).length;
   const result = { modules: moduleList, layers: [...layers].sort(), concerns: [...concerns].sort(), keys: [...keys].sort(),
     context: { scope: scopes, changedPaths: [...changedPaths].sort(), changedKeys: [...changedKeys].sort(), dependencyChanges,
-      manifestsChanged: [...changedPaths].some(file => languageMarkers.has(posix.basename(file)) || /(?:^|\/)(?:package\.json|go\.mod|Cargo\.toml|pyproject\.toml|pom\.xml|build\.gradle(?:\.kts)?|[^/]+\.csproj|composer\.json|mix\.exs|[^/]+-lock\.(?:json|yaml)|Cargo\.lock|uv\.lock|yarn\.lock)$/.test(file)),
+      manifestsChanged: [...changedPaths].some(file => onecManifests.has(file) || languageMarkers.has(posix.basename(file)) || /(?:^|\/)(?:package\.json|go\.mod|Cargo\.toml|pyproject\.toml|pom\.xml|build\.gradle(?:\.kts)?|[^/]+\.csproj|composer\.json|mix\.exs|[^/]+-lock\.(?:json|yaml)|Cargo\.lock|uv\.lock|yarn\.lock)$/.test(file)),
       architecture: appCount > 1 ? 'multi-module' : moduleList.length ? 'single-module' : 'unknown',
     },
   };

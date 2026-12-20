@@ -68,6 +68,15 @@ SCENARIOS |= {
     "research-evidence": (950, [CORE, "skills/research-evidence/SKILL.md"]),
     "document-data": (950, [CORE, "skills/document-data/SKILL.md"]),
 }
+# Lazy reference packets are measured independently; they are not added to the native discovery budget.
+DOMAIN_REFS = {
+    "research-evidence": ("travel-local", "find-compare", "legal", "health", "finance"),
+    "solve-task": ("writing-learning", "calculation-decision"),
+}
+for owner, domains in DOMAIN_REFS.items():
+    for domain in domains:
+        SCENARIOS[f"domain-{domain}"] = (900, [CORE, f"skills/{owner}/SKILL.md", f"skills/{owner}/references/{domain}.md"])
+SCENARIOS["onec-development"] = (1000, [CORE, "skills/onec-development/SKILL.md"])
 TOTAL_LIMITS = {"design-to-code": 11554}
 
 
@@ -89,13 +98,18 @@ def main():
         if actual > limit:
             errors.append(f"{label}: {actual} {unit}, limit {limit}")
 
-    paths = [ROOT / "AGENTS.md", ROOT / "START.md", *sorted((ROOT / "skills").rglob("*.md"))]
+    paths = [ROOT / "AGENTS.md", ROOT / "START.md", ROOT / "ROUTES.md", ROOT / "HANDOFF.md", *sorted((ROOT / "skills").rglob("*.md"))]
     for path in paths:
         name = path.relative_to(ROOT).as_posix()
         if name == VENDORED:
             limit = bundle_limits["ponytail"]
         elif name == "START.md":
             limit = 360  # Portable copy/paste entry; not added to native metadata.
+        elif name in ("ROUTES.md", "HANDOFF.md"):
+            limit = 550  # Optional catalog/template; not added to native metadata.
+        elif any(name == f"skills/{owner}/references/{domain}.md"
+                 for owner, domains in DOMAIN_REFS.items() for domain in domains):
+            limit = 250
         elif name in ("AGENTS.md", CORE):
             limit = 450
         elif path.name == "SKILL.md":

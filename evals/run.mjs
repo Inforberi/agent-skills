@@ -1,3 +1,4 @@
+import { domains } from './domains.mjs';
 import { engineering } from './engineering.mjs';
 import { readUsage } from './usage.mjs';
 import { spawnSync } from 'node:child_process';
@@ -31,6 +32,7 @@ export function checked(command, args, cwd) {
 
 export const scenarios = {
   ...engineering,
+  ...domains,
   // Closed-world evidence exercise: the records are fictional, not legal authority.
   'research-gap': {
     paths: ['answer.json'],

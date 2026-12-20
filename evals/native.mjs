@@ -5,14 +5,15 @@ import { basename, join, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
 import { checked, clientMap, root, scenarios as oneShot, stageWorkspace, verify } from './run.mjs';
 
+import { chatHandoff } from './domains.mjs';
 import { continuations } from './continuation.mjs';
-const scenarios = { ...oneShot, ...continuations };
+const scenarios = { ...oneShot, ...continuations, 'chat-handoff': chatHandoff };
 const [action, ...args] = process.argv.slice(2);
 const schema = { run: { type: 'string' } };
 const has = (o, k) => Object.hasOwn(o, k);
 function oracleId() {
   const hash = createHash('sha256');
-  for (const name of ['run.mjs', 'engineering.mjs', 'native.mjs', 'continuation.mjs']) {
+  for (const name of ['run.mjs', 'engineering.mjs', 'domains.mjs', 'native.mjs', 'continuation.mjs']) {
     hash.update(name + '\0').update(readFileSync(new URL(name, import.meta.url))).update('\0');
   }
   return hash.digest('hex');

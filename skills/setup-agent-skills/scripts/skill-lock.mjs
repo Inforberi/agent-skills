@@ -1,3 +1,4 @@
+import { domainProfile, routeEntry } from './domain-router.mjs';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { constants, copyFileSync, existsSync, lstatSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
@@ -300,26 +301,44 @@ function classifyTask(text, requested, changedKeys) {
   const hints = JSON.parse(readFileSync(new URL('../assets/capabilities.json', import.meta.url), 'utf8'));
   const modes = new Map(hints.intents.map(rule => [rule.id, rule]));
   modes.set('direct', { id: 'direct' });
+  modes.set('setup', { id: 'setup' });
   if (requested !== undefined && !modes.has(requested)) throw new Error('Unknown --intent: ' + requested);
   // A unicode word boundary avoids "edit" inside "credit" and supports Cyrillic stems.
   const word = pattern => new RegExp(String.raw`(?<![\p{L}\p{N}_])(?:${pattern})`, 'iu');
   const normal = text.normalize('NFKC').replace(/[’‘]/gu, "'").replace(/[^\S\n]+/gu, ' ').trim();
   if (!normal) throw new Error('--task requires non-empty text');
-  const clauses = normal.split(/\s*(?:[,;!?\n]|\.\s+|\s(?:but|а|но)\s|\s(?:and|и)\s(?=не\s|do not\s|don't\s|never\s|without\s))\s*/iu)
+  const entry = routeEntry(normal);
+  // A later deliverable isn't part of the current routing step.
+  const positiveClauses = t => t.split(/\s*(?:[,;!?\n]|\.\s+|\s(?:but|а|но)\s|\s(?:and|и)\s(?=не\s|do not\s|don't\s|never\s|without\s))\s*/iu)
     .filter(clause => clause && !new RegExp(hints.negatedStart, 'iu').test(clause));
+  const clauses = positiveClauses(entry.firstStep);
   const first = clauses[0] ?? '';
   const image = modes.get('image');
   // Advice can benefit from a specialist, but a text-only request must never
   // recommend invoking a generator. Include constraints e.g. "don't edit the face".
-  const advisoryOnly = new RegExp(image.promptOnly, 'iu').test(first) && word(image.target).test(normal);
+  const advisoryOnly = new RegExp(image.promptOnly, 'iu').test(first) && word(image.target).test(entry.firstStep);
   const code = modes.get('code');
   let fileScoped = false;
   let probes = 0;
   const exists = parts => ++probes <= 4 && regularTaskFile(parts);
   let chosen = requested && modes.get(requested);
+  const clarify = !requested && entry.needsClarification;
+  let profile = null, onec = false;
+  if (clarify) chosen = modes.get('direct');
+  if (!chosen && entry.setup) chosen = modes.get('setup');
   if (!chosen && advisoryOnly) chosen = image;
   if (!chosen && new RegExp(modes.get('code').directException, 'iu').test(first)) chosen = modes.get('code');
-  if (!chosen && ![hints.directStart, hints.textOnlyStart].some(pattern => new RegExp(pattern, 'iu').test(first))) {
+  const direct = new RegExp(hints.directStart, 'iu').test(first);
+  const textOnly = new RegExp(hints.textOnlyStart, 'iu').test(first);
+  if (!chosen && direct && /^(?:please\s+)?what is (?:the )?(?:(?:current|latest|cheapest|safest)\s|(?:exchange rate|price|cost) (?:of|for|between)\s)/iu.test(first)) {
+    profile = domainProfile(first, 'research');
+    chosen = modes.get('research');
+  }
+  if (!chosen && textOnly) {
+    profile = domainProfile(first, 'general');
+    if (profile) chosen = modes.get(profile.intent);
+  }
+  if (!chosen && !direct && !textOnly) {
     for (const clause of clauses) {
       // Prefer the first requested artifact: "image of a website" vs "website for images".
       const candidates = hints.intents.flatMap(rule => {
@@ -328,31 +347,52 @@ function classifyTask(text, requested, changedKeys) {
         const target = action && word(rule.target).exec(clause);
         if (!phrase && !target) {
           const secondary = rule.contextual && word(rule.contextual.action).test(clause)
-            && word(rule.contextual.context).test(normal);
+            && word(rule.contextual.context).test(entry.firstStep);
           return secondary || (rule.standalone && word(rule.standalone).test(clause))
             ? [{ rule, at: Infinity }] : [];
         }
         return [{ rule, at: Math.min(phrase?.index ?? Infinity, target?.index ?? Infinity) }];
       });
+      // A software artifact still wins when the product happens to be about travel,
+      // finance or health. 1C is also a business product; the brand isn't code intent.
+      const onecMarker = word(hints.onec.marker).test(clause) || /\.bsl(?![\p{L}\p{N}_])/iu.test(clause);
+      const onecTask = onecMarker && word(hints.onec.action).test(clause)
+        && (word(hints.onec.artifact).test(clause) || /\.bsl(?![\p{L}\p{N}_])/iu.test(clause));
+      if (onecTask) {
+        candidates.push({ rule: code, at: 0 });
+      }
+      if (entry.review && clause === first) candidates.push({ rule: code, at: 0 });
       const file = fileEdit(clause, code, word, exists, candidates);
       if (file) candidates.push(file);
       if (candidates.length) {
         const best = candidates.sort((a, b) => a.at - b.at)[0];
         chosen = best.rule;
         fileScoped = Boolean(best.fileScoped);
-        break;
       }
+      // Never use a domain word as a reason to load a second workflow. Strong
+      // software/design/artifact signals keep their existing precedence.
+      if (!chosen || ['research','general'].includes(chosen.id)) {
+        profile = domainProfile(clause, chosen?.id);
+        if (profile) chosen = modes.get(profile.intent);
+      }
+      if (chosen) { onec = chosen.id === 'code' && onecTask; break; }
     }
   }
+  if (requested === 'research' || requested === 'general') profile = domainProfile(first, requested);
   chosen ||= modes.get('direct');
   const keys = chosen.key ? [chosen.key] : [];
   if (chosen.id === 'code' && clauses.some(c => word(chosen.uiTarget).test(c))) keys.push('concern:ui');
+  if (chosen.id === 'code' && (onec || (requested && word(hints.onec.marker).test(first)))) keys.push('lang:1c');
+  if (chosen.id === 'code' && entry.review) keys.push('task:review');
   const positiveQuery = clauses.join('; ').toLowerCase();
   const flow = chosen.workflow;
-  const contextLevel = flow && codeContext(positiveQuery, flow, changedKeys, word);
-  const workflow = contextLevel === 'extended' ? flow.skill : null;
-  return { intent: chosen.id, useProjectContext: chosen.id === 'code', keys, positiveQuery, workflow, contextLevel, fileScoped,
-    advisoryOnly: advisoryOnly && chosen.id === 'image' };
+  // Risk and verification still cover the full engineering change, not only its first step.
+  const riskQuery = flow && entry.firstStep !== entry.text ? positiveClauses(entry.text).join('; ').toLowerCase() : positiveQuery;
+  const contextLevel = flow && codeContext(riskQuery, flow, entry.remoteReview ? [] : changedKeys, word);
+  const workflow = chosen.id === 'setup' ? 'setup-agent-skills' : contextLevel === 'extended' ? flow.skill : null;
+  const isolatedStack = fileScoped || onec;
+  return { intent: chosen.id, useProjectContext: chosen.id === 'code' && !entry.remoteReview, keys, positiveQuery, workflow, contextLevel, isolatedStack,
+    profile, clarification: clarify ? entry.question : null, advisoryOnly: advisoryOnly && chosen.id === 'image' };
 }
 
 function routeSkills(approved, args, values) {
@@ -366,7 +406,7 @@ function routeSkills(approved, args, values) {
   if (task && !task.useProjectContext) { args = []; changedArgKeys = []; }
   // A named-file fallback is not evidence that a sibling package's stack applies.
   // Actual change keys and explicit task triggers still participate in scoring.
-  if (task?.fileScoped) args = [];
+  if (task?.isolatedStack) args = [];
   const routingConfig = JSON.parse(readFileSync(triggersFile, 'utf8'));
   const queryText = task ? ((task.useProjectContext || task.intent === 'design') ? task.positiveQuery : '') : (values.query ?? '').toLowerCase();
   const inferredKeys = [...(task?.keys ?? [])];
@@ -478,6 +518,10 @@ function routeSkills(approved, args, values) {
 
   const selectedNames = new Set(selected.map(s => s.name));
   if (!values.detail) return console.log(JSON.stringify([...selectedNames]));
+  const p = task?.profile;
+  const owner = p && approved.get(p.owner);
+  const profileRefs = owner?.source === 'bundle' && !owner.explicit && (selectedNames.has(p.owner) || loaded.has(p.owner))
+    && !loaded.has(p.path) ? [p.path] : [];
   const deferredSkills = allMatchedNames.filter(name => !selectedNames.has(name));
   const selectedCoveredKeys = new Set(
     allApproved
@@ -504,7 +548,8 @@ function routeSkills(approved, args, values) {
   });
 
   console.log(JSON.stringify({
-    ...(task ? { intent: task.intent, useProjectContext: task.useProjectContext,
+    ...(task ? { intent: task.intent, useProjectContext: task.useProjectContext, profileRefs,
+      needsClarification: Boolean(task.clarification), ...(task.clarification ? { clarificationQuestion: task.clarification } : {}),
       ...(task.contextLevel ? { contextLevel: task.contextLevel } : {}),
       ...(task.advisoryOnly ? { advisoryOnly: true } : {}) } : {}),
     skills: selected.map(s => s.name),

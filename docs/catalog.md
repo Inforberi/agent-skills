@@ -60,6 +60,7 @@ node "/path/to/setup-agent-skills/scripts/detect-stack.mjs" apps/web
 
 | Ключ | Профиль набора |
 | --- | --- |
+| `lang:1c` | [onec-development](../skills/onec-development/SKILL.md): код BSL и метаданные 1С; не вопросы учёта сами по себе. |
 | `lang:go` | [go-backend](../skills/go-backend/SKILL.md) |
 | `framework:nextjs` | [nextjs](../skills/nextjs/SKILL.md) |
 | `framework:sveltekit` | [sveltekit](../skills/sveltekit/SKILL.md) |

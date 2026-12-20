@@ -9,7 +9,7 @@ if (!['--check', '--write'].includes(mode) || process.argv.length > 3) {
   process.exitCode = 2;
 } else {
   const core = readFileSync(source, 'utf8').trimEnd();
-  const fallback = 'Без доступа к файлам, поиску или терминалу работай по предоставленным данным. Не изображай недоступную проверку. Попроси конкретный источник или фрагмент, только если без него ответ ненадёжен.';
+  const fallback = 'Без инструментов работай по данным чата; если проверка невозможна, скажи, чего не хватает. При необходимости: [выбор профиля](ROUTES.md), [перенос долгой задачи](HANDOFF.md). При переносе без файлов дай сводку для копирования.';
   const content = `${core}\n\n${fallback}\n`;
   if (!existsSync(target) || readFileSync(target, 'utf8') !== content) {
     if (mode === '--write') writeFileSync(target, content, 'utf8');
