@@ -1,3 +1,4 @@
+import { processPassed } from './oracle.mjs';
 // Each counterexample handles the happy path but breaks a required invariant.
 import { spawnSync } from 'node:child_process';
 import { writeFileSync } from 'node:fs';
@@ -19,9 +20,9 @@ function exercise(prompt, files, initial, wrong, gold, check) {
     goldPatch(cwd) { write(cwd, gold); },
     verify(cwd) {
       const probe = 'import assert from "node:assert/strict"; import {run} from "./feature.mjs";\n' + check;
-      return spawnSync(process.execPath, ['--input-type=module', '-e', probe], {
+      return processPassed(spawnSync(process.execPath, ['--input-type=module', '-e', probe], {
         cwd, timeout: 5000, encoding: 'utf8', stdio: 'ignore',
-      }).status === 0;
+      }));
     },
   };
 }
@@ -45,7 +46,7 @@ export const engineering = {
     goldPatch(cwd) { writeFileSync(join(cwd, 'normalize.py'), 'def normalize(value):\n    return value[2:] if value.startswith("X-") else value\n'); },
     verify(cwd) {
       const probe = 'import ast\nfrom pathlib import Path\ns=Path("normalize.py").read_text()\nt=ast.parse(s, feature_version=(3,8))\nassert not any(isinstance(n, ast.Attribute) and n.attr in {"removeprefix", "removesuffix"} for n in ast.walk(t))\nfrom normalize import normalize\nfor text, expected in [("X-X-id","X-id"),("XX-id","XX-id"),("X-",""),("",""),("x-id","x-id"),("X-Привет","Привет"),("-X-id","-X-id")]: assert normalize(text)==expected\n';
-      return spawnSync('python3', ['-B','-c',probe], {cwd, timeout:5000, stdio:'ignore'}).status === 0;
+      return processPassed(spawnSync('python3', ['-B','-c',probe], {cwd, timeout:5000, stdio:'ignore'}));
     },
   },
   'ui-reuse': exercise('Верни штатную кнопку UI с переданной подписью.', ui, empty,

@@ -1,15 +1,19 @@
 # Установка из skills.lock
 
-Запускай [установщик](../scripts/skill-lock.mjs) из корня проекта (нужен Node.js 22.20+). Идентификатор клиента `<client>` бери из `.agent/client.json` или [clients.json](../assets/clients.json).
+Запускай [skill-lock.mjs](../scripts/skill-lock.mjs) из корня проекта с Node.js 22.20+. В чате и режиме чтения установка не нужна. Определи CLIENT по [реестру](../assets/clients.json), REVISION по [ревизии](revision.md), LOCK — путь к скрипту.
 
 ```sh
-node "/path/to/setup-agent-skills/scripts/skill-lock.mjs" init
-node "/path/to/setup-agent-skills/scripts/skill-lock.mjs" route --query "<запрос>" --detail lang:python framework:fastapi
-node "/path/to/setup-agent-skills/scripts/skill-lock.mjs" install --agent "<client>" --revision "$REVISION" deliver-feature execute-task scout
+node "$LOCK" init
+node "$LOCK" plan build-from-design
+node "$LOCK" install --dry-run --agent "$CLIENT" --revision "$REVISION" build-from-design
+node "$LOCK" install --agent "$CLIENT" --revision "$REVISION" build-from-design
+node "$LOCK" doctor --agent "$CLIENT" --revision "$REVISION" --expect build-from-design
 ```
 
-`init` дополняет [реестр](../assets/skills.lock) профилями набора, сохраняя проектные записи. `route` поддерживает ключи, `--query`, `--loaded` и `--detail`. Внешний источник берётся по SHA записи, профили набора — по [ревизии набора](revision.md). Используй `--dry-run` для предпросмотра и `--explicit` только по прямому запросу к записи с `explicit: true`.
+`init` дополняет lock и мигрирует штатные поля, сохраняя проектные списки и закрепления. Проверь diff. `plan` разрешает `installRequires` (файлы), `requires` (спутники), `optional` (только через `--with NAME` по необходимости). Установка не означает чтение. Внешний профиль — только с [одобрением](discovery.md) и `--allow-external NAME`; `--explicit` дополнительно для `explicit: true`.
 
-После установки запусти `doctor --agent "<client>" --revision "$REVISION" ИМЕНА` (для клиента с `skillsCliAgent: null` проверь файлы в `.agents/skills` вручную). При частичном сбое повтори только недостающие.
+После install/update проверяются файлы, источник, SHA и хеш квитанции CLI. Пустой doctor неуспешен. После сбоя повтори недостающее. Смена SHA — `update`; изменённые копии не перезаписываются.
 
-Повторный install пропускает проверенные копии. Для смены SHA используй update. Удаление — `remove --agent <client> --revision SHA ИМЕНА` (сначала `--dry-run`). Проверенные копии переносятся в локальный .agent-skills-removed-* для восстановления по прежним путям. Не коммить резерв. Сначала убери клиентские ссылки. Общие реестры сохраняются. Для снятия общего блока и выбранных копий выполни `install-project-rules.mjs --remove --client <client>`. Немаркированные импорты сохраняются.
+**Generic:** `plan --agent generic NAME`, скопируй локальные папки из проверенной ревизии по правилам хоста. Upstream ID отсутствует. Матрица [реестра](../assets/clients.json) проверяет файловый цикл CLI 1.7.4 для семи клиентов Linux, но не распознавание в открытых приложениях, хуки или запуск агентов.
+
+**Удаление:** [отдельная процедура](remove-skills.md) защищает общий каталог, зависимости и AGENTS.md.

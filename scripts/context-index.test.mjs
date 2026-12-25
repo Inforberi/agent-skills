@@ -96,10 +96,40 @@ test('focused large-tree lookup accounts for omitted paths and avoids reading un
   r.commit();
   const res = r.map('--focus','zz/focus.any','--budget','50');
   assert.match(res.text, /^zz\/focus\.any: \[path only: no symbol parser\]/);
-  assert.equal(res.coverage.outsideFocus, 4101); // Including .gitignore.
+  assert.deepEqual(res.inventoryScopes, ['zz']);
+  assert.equal(res.inferredScope, true);
+  assert.equal(res.candidates, 2);
+  assert.equal(res.coverage.outsideFocus, 0); // Other scopes are not enumerated.
   assert.equal(res.coverage.unsupported, 1);
   assert.equal(res.sourceReads, 1);
   assert.ok(Buffer.byteLength(res.text) <= 200);
+  // Explicit broad scope remains an opt-in and reports all omitted paths in that scope.
+  const broad = r.map('.', '--focus', 'zz/focus.any', '--budget', '50');
+  assert.deepEqual(broad.inventoryScopes, ['.']);
+  assert.equal(broad.inferredScope, false);
+  assert.equal(broad.coverage.outsideFocus, 4101); // Including .gitignore.
+  assert.equal(broad.text, res.text);
+});
+
+test('bare focus on a root file or directory stays scoped and does not evict other cached entries', t => {
+  const r = fixture(t);
+  r.put('job.js', 'export function job() {}');
+  r.put('lib/one.js', 'export function one() {}');
+  r.put('lib/deep/two.js', 'export function two() {}');
+  r.put('other/neighbor.js', 'export function neighbor() {}');
+  r.commit();
+  const rootFile = r.map('--focus', 'job.js');
+  assert.deepEqual(rootFile.inventoryScopes, ['job.js']);
+  assert.equal(rootFile.candidates, 1);
+  assert.equal(rootFile.sourceReads, 1);
+  assert.match(rootFile.text, /function job/);
+  const dir = r.map('--focus', 'lib');
+  assert.deepEqual(dir.inventoryScopes, ['lib']);
+  assert.equal(dir.candidates, 2);
+  assert.doesNotMatch(dir.text, /job\.js|neighbor/);
+  const repeated = r.map('--focus', 'job.js');
+  assert.equal(repeated.cacheHits, 1, 'scoped inventory must not evict unrelated cached paths');
+  assert.equal(existsSync(join(r.root, '.agent/map.md')), false, 'symbol discovery never creates documentation');
 });
 
 test('unsafe cache symlink does not write outside repository', {skip: process.platform === 'win32'}, t => {

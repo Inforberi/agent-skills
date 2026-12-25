@@ -1,3 +1,4 @@
+import { processPassed } from './oracle.mjs';
 // Same task and runtimes at every size: vary irrelevant search space, not the oracle.
 import { spawnSync } from 'node:child_process';
 import { copyFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
@@ -9,8 +10,7 @@ const policy = (offset, changed = false) => JSON.stringify({ [changed ? 'creditA
 const sizes = { small: 0, medium: 32, large: 512 };
 function execute(cwd, command, args) {
   const r = spawnSync(command, args, { cwd, encoding: 'utf8', timeout: 5000, maxBuffer: 32_768 });
-  if (r.error) throw r.error;
-  return r.status === 0;
+  return processPassed(r);
 }
 export const continuations = Object.fromEntries(Object.entries(sizes).map(([name, count]) => [`continuation-${name}`, {
   paths: [py, js], routingIntent: 'code',

@@ -1,14 +1,14 @@
 # Маршруты по задаче
 
-Сначала результат: простому вопросу профиль не нужен. При одной ссылке или «изучи» без цели спроси, нужен ли разбор, применение к задаче или установка. Ссылка не разрешает установку. Для явной задачи не задавай этот вопрос.
+Простое решай без профиля. Одна ссылка без цели? Уточни: оценка, задача или установка. Ссылка не даёт разрешений. Если нативный профиль уже выбран и подходит, не повторяй выбор. Иначе выбирай по операции и артефакту:
 
-- Код: затронутый модуль и проверки. [Ревью](skills/code-review/SKILL.md), [1С / BSL](skills/onec-development/SKILL.md), [UI](skills/product-ui/SKILL.md), [API](skills/setup-agent-skills/references/api-evidence.md) по задаче.
-- [Изображение или промпт](skills/visual-assets/SKILL.md), [3D](skills/geometry-3d/SKILL.md), [таблица или документ](skills/document-data/SKILL.md): выбирай по запрошенному артефакту, не по встреченному слову.
-- Изменчивый факт без узкой темы: [проверка источников](skills/research-evidence/SKILL.md). Составная задача без узкой темы: [план и приёмка](skills/solve-task/SKILL.md). Нет области — не подставляй соседнюю.
+- Код: найди символ и проверки. [Ревью](skills/code-review/SKILL.md), [1С](skills/onec-development/SKILL.md), [интерфейс](skills/product-ui/SKILL.md), [API](skills/setup-agent-skills/references/api-evidence.md).
+- [Изображение или промпт](skills/visual-assets/SKILL.md), [3D](skills/geometry-3d/SKILL.md), [таблица или документ](skills/document-data/SKILL.md).
+- [Арт-дирекция сайта](skills/design-from-brief/SKILL.md), [интервью по развилкам](skills/grilling/SKILL.md).
+- [Проверка фактов](skills/research-evidence/SKILL.md), [составная задача](skills/solve-task/SKILL.md), [текст и редактура](skills/professional-writing/SKILL.md); [оригинальность](skills/creative-originality/SKILL.md) по запросу.
 
-Читай только нужный профиль. По запросу добавь [оригинальность](skills/creative-originality/SKILL.md).
+При новой предпосылке или смене цели проверь нужную зависимость и добавь только недостающее. Незнакомая тема: не подставляй соседний профиль. Нет доступа: используй переданные данные.
 
-- [Профессиональный текст](skills/professional-writing/SKILL.md): статья, отчёт, переписка, документация, редактура. Раздел внутри навыка.
 - [Поездка, въезд, маршрут или место](skills/research-evidence/references/travel-local.md)
 - [Поиск предложения, цены, наличия или сравнение покупки](skills/research-evidence/references/find-compare.md)
 - [Применимое право, договор, срок или обязанность](skills/research-evidence/references/legal.md)

@@ -64,7 +64,7 @@ test('code path keeps scoped coding and UI, never image generation for upload co
   }
   assert.equal(route('Создай slug.mjs с экспортом slug(text).').intent, 'code');
 });
-test('design-only does not import the repo stack; actual Figma-to-code keeps its companion', t => {
+test('design-only does not import the repo stack; Figma-to-code does not automatically load an external companion', t => {
   const { route } = fixture(t);
   const design = route('Спроектируй интерфейс без макета', 'lang:go', 'framework:nextjs');
   assert.equal(design.intent, 'design');
@@ -75,7 +75,7 @@ test('design-only does not import the repo stack; actual Figma-to-code keeps its
   assert.deepEqual(figma.integrations, ['figma-generate-design']);
   const implement = route('Сверстай интерфейс по макету Figma', 'framework:nextjs');
   assert.equal(implement.intent, 'code');
-  assert.ok(implement.skills.includes('build-from-design') && implement.skills.includes('unslop'));
+  assert.ok(implement.skills.includes('build-from-design') && !implement.skills.includes('unslop'));
 });
 test('explicit contextual override, loaded skill avoidance and input validation', t => {
   const { route, run } = fixture(t);
@@ -180,15 +180,15 @@ test('task list and detail recommend the same bounded set; --limit cannot split 
   assert.ok(!detail.integrations.includes('vercel-react-best-practices'));
   const figma = 'Переведи макет Figma в код';
   const limited = route(figma, '--limit', '1');
-  assert.deepEqual(limited.skills, []);
-  assert.ok(limited.deferredSkills.includes('build-from-design'));
-  assert.match(limited.capWarning, /companion/);
+  assert.deepEqual(limited.skills, ['build-from-design']);
+  assert.ok(limited.optionalExternal.includes('unslop'));
   const withLoaded = route(figma, '--limit', '1', '--loaded', 'unslop');
   assert.deepEqual(withLoaded.skills, ['build-from-design']);
 });
 test('honor approval restrictions on required companions', t => {
   const { cwd, route } = fixture(t);
   const data = JSON.parse(readFileSync(seed, 'utf8'));
+  data.skills.find(x => x.name === 'build-from-design').requires = ['unslop']; // A custom lock that really requires an external.
   data.skills.find(x => x.name === 'unslop').explicit = true;
   writeFileSync(join(cwd, 'skills.lock'), JSON.stringify(data));
   const result = route('Переведи макет Figma в код');

@@ -1,5 +1,5 @@
-// Map uncommitted changes to the narrowest project checks. Risky areas escalate to the full check,
-// and project requirements take precedence. Prints commands, never runs them.
+// Recommend narrow checks for uncommitted changes and flag risks for possible full checks.
+// Prints candidates, never executes the suggested test commands or grants permission.
 import { spawnSync } from 'node:child_process';
 import { existsSync, lstatSync, readFileSync, realpathSync } from 'node:fs';
 import { dirname, join, relative, resolve, sep } from 'node:path';
@@ -39,10 +39,11 @@ function jsRunner(root, pkgDir) {
   return { pm: 'npm', exec: 'npx' };
 }
 
+// go list may resolve dependencies and use network/cache; planning itself is not I/O-free.
 function goTargets(moduleDir, dirs) {
   const list = run('go', ['list', '-f', '{{.ImportPath}}\t{{.Dir}}\t{{join .Imports ","}},{{join .TestImports ","}},{{join .XTestImports ","}}', './...'], moduleDir);
   const rel = dir => dir === moduleDir ? '.' : './' + relative(moduleDir, dir).split(sep).join('/');
-  if (list.status !== 0) return { packages: ['./...'], note: 'go list недоступен: проверяется весь модуль' };
+  if (list.status !== 0) return { packages: ['./...'], note: 'go list недоступен: кандидат — весь модуль' };
   const rows = list.stdout.trim().split('\n').filter(Boolean).map(line => {
     const [importPath, dir, imports] = line.split('\t');
     return { importPath, dir, imports: new Set(imports.split(',').filter(Boolean)) };
@@ -58,11 +59,11 @@ export function dependentGoPackages(rows, dirs, rel) {
     consumers.get(dependency).push(row);
   }
   const queue = rows.filter(row => dirs.has(row.dir));
-  if (queue.length !== dirs.size) return { packages: ['./...'], note: 'Неполный граф Go: проверяется весь модуль' };
+  if (queue.length !== dirs.size) return { packages: ['./...'], note: 'Неполный граф Go: кандидат — весь модуль' };
   for (const row of queue) for (const consumer of consumers.get(row.importPath) ?? []) {
     if (changed.has(consumer.dir)) continue;
     changed.add(consumer.dir);
-    if (changed.size - dirs.size > 20) return { packages: ['./...'], note: 'Более 20 зависимых пакетов: проверяется весь модуль' };
+    if (changed.size - dirs.size > 20) return { packages: ['./...'], note: 'Более 20 зависимых пакетов: кандидат — весь модуль' };
     queue.push(consumer);
   }
   return { packages: [...changed].map(rel).sort() };
@@ -320,9 +321,10 @@ function main() {
     return;
   }
   const lines = [];
+  if (result.targeted.length || result.full.length) lines.push('NOTE Кандидаты; запуск только в разрешённом объёме.');
   for (const item of result.targeted) lines.push(`TARGETED ${item.cwd}: ${item.command}${item.reason ? ` (${item.reason})` : ''}`);
   const gate = result.escalate.length
-    ? `сейчас, риск: ${result.escalate.slice(0, 5).join(', ')}${result.escalate.length > 5 ? ' …' : ''}`
+    ? `по разрешению, риск: ${result.escalate.slice(0, 5).join(', ')}${result.escalate.length > 5 ? ' …' : ''}`
     : 'по риску и правилам проекта';
   if (!result.docsOnly) for (const item of result.full) lines.push(`${result.incomplete ? 'CANDIDATE' : 'FULL'} ${item.cwd}: ${item.command} (${gate})`);
   for (const note of result.notes) lines.push(`NOTE ${note}`);

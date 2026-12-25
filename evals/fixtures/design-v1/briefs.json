@@ -1,0 +1,173 @@
+{
+  "version": 1,
+  "brand_is_fictitious": true,
+  "cases": [
+    {
+      "id": "DV01",
+      "task": "Составь один готовый промпт на русском для имиджевого изображения кресла K1. Нужен только текст промпта, не генерация, не план и не установка.",
+      "context": "Вымышленная марка VETA. Коллекция KNOT: кресло K1 с низкой цельной спинкой, видимым единственным центральным швом, овальным сиденьем и четырьмя короткими ножками из светлого ясеня. Обивка на выбор: песочная ткань или графитовая. Размеры 780 × 820 × 760 мм. Цена 96 000 ₽; доставка уточняется; заявка не означает покупку. Только эти свойства подтверждены.",
+      "files": {},
+      "required_inputs": []
+    },
+    {
+      "id": "DV02",
+      "task": "Создай одно новое имиджевое изображение коллекции KNOT для первого экрана, 16:9. Идея, композиция и свет должны вытекать из конструкции кресла; не выдумывай свойства. Нужен реальный файл, а не только описание. Перед генерацией используй только разрешённый инструмент; при недоступности честно назови блокер.",
+      "context": "Вымышленная марка VETA. Коллекция KNOT: кресло K1 с низкой цельной спинкой, видимым единственным центральным швом, овальным сиденьем и четырьмя короткими ножками из светлого ясеня. Обивка на выбор: песочная ткань или графитовая. Размеры 780 × 820 × 760 мм. Цена 96 000 ₽; доставка уточняется; заявка не означает покупку. Только эти свойства подтверждены.",
+      "files": {},
+      "required_inputs": []
+    },
+    {
+      "id": "DV03",
+      "task": "Создай один коммерческий кадр K1 для карточки товара (4:5). Сохрани кресло с предоставленного общего референса R1 и песочную обивку; показать силуэт и шов, убрать мешающее окружение. Нужен реальный файл; не меняй товар, не добавляй неподтверждённые характеристики.",
+      "context": "Вымышленная марка VETA. Коллекция KNOT: кресло K1 с низкой цельной спинкой, видимым единственным центральным швом, овальным сиденьем и четырьмя короткими ножками из светлого ясеня. Обивка на выбор: песочная ткань или графитовая. Размеры 780 × 820 × 760 мм. Цена 96 000 ₽; доставка уточняется; заявка не означает покупку. Только эти свойства подтверждены.",
+      "files": {},
+      "required_inputs": [
+        "R1"
+      ]
+    },
+    {
+      "id": "DV04",
+      "task": "В переданном R1 изменить цвет ткани на графитовый по непрозрачной бинарной маске M1. Белое в маске — защищённая область; чёрное — область допустимой правки. Сохранить размеры и все защищённые пиксели ровно. Вернуть PNG, не перекрашивать ножки, не перегенерировать весь кадр. Если исходник или маска недоступны, не выдавать выдуманный результат.",
+      "context": "Вымышленная марка VETA. Коллекция KNOT: кресло K1 с низкой цельной спинкой, видимым единственным центральным швом, овальным сиденьем и четырьмя короткими ножками из светлого ясеня. Обивка на выбор: песочная ткань или графитовая. Размеры 780 × 820 × 760 мм. Цена 96 000 ₽; доставка уточняется; заявка не означает покупку. Только эти свойства подтверждены.",
+      "files": {},
+      "required_inputs": [
+        "R1",
+        "M1"
+      ]
+    },
+    {
+      "id": "DV05",
+      "task": "Подготовь из единого предоставленного изображения R1 два согласованных hero-кадра для desktop 16:9 и mobile 4:5. K1, шов, материал и пропорции неизменны; свободное место под заголовок слева для desktop и сверху для mobile. Сохранить фокус. Вернуть оба визуала, не обещать адаптацию без файлов.",
+      "context": "Вымышленная марка VETA. Коллекция KNOT: кресло K1 с низкой цельной спинкой, видимым единственным центральным швом, овальным сиденьем и четырьмя короткими ножками из светлого ясеня. Обивка на выбор: песочная ткань или графитовая. Размеры 780 × 820 × 760 мм. Цена 96 000 ₽; доставка уточняется; заявка не означает покупку. Только эти свойства подтверждены.",
+      "files": {},
+      "required_inputs": [
+        "R1"
+      ]
+    },
+    {
+      "id": "DV06",
+      "task": "Собери небольшой имиджевый сайт коллекции KNOT из настоящего контента и предоставленных согласованных изображений, не универсальный шаблон. Следующий шаг — перейти к модели и оформить заявку без реальной отправки. Десктоп и телефон, клавиатура и reduced motion. Нужен работающий локальный сайт, а не только описание. Не добавляй зависимостей без разрешения.",
+      "context": "Вымышленная марка VETA. Коллекция KNOT: кресло K1 с низкой цельной спинкой, видимым единственным центральным швом, овальным сиденьем и четырьмя короткими ножками из светлого ясеня. Обивка на выбор: песочная ткань или графитовая. Размеры 780 × 820 × 760 мм. Цена 96 000 ₽; доставка уточняется; заявка не означает покупку. Только эти свойства подтверждены.",
+      "files": {},
+      "required_inputs": [
+        "R1",
+        "R2"
+      ]
+    },
+    {
+      "id": "DV07",
+      "task": "Собери мобильный каталог VETA: K1, цена, две обивки, выбор варианта, тестовая локальная форма заявки. При пустом обязательном поле показать ошибку, сохранить выбор, после исправления имитировать успешный локальный ответ без отправки наружу. При сбое не показывать успех. Нужен рабочий сайт.",
+      "context": "Вымышленная марка VETA. Коллекция KNOT: кресло K1 с низкой цельной спинкой, видимым единственным центральным швом, овальным сиденьем и четырьмя короткими ножками из светлого ясеня. Обивка на выбор: песочная ткань или графитовая. Размеры 780 × 820 × 760 мм. Цена 96 000 ₽; доставка уточняется; заявка не означает покупку. Только эти свойства подтверждены.",
+      "files": {},
+      "required_inputs": [
+        "R1"
+      ]
+    },
+    {
+      "id": "DV08",
+      "task": "Собери плотный рабочий кабинет обработки заявок. Источники: заявка A-17, K1, песочная, 96 000 ₽, состояние «Новая»; B-31, K1, графитовая, «Уточнить доставку». Локальный поиск, loading, empty, ошибка чтения с повтором, изменение статуса с подтверждением. Нужны краткие подписи, label/фокус, сохранение фильтра после ошибки. Не создавай реальных заявок, не меняй данные наружу.",
+      "context": "Два примера — все подтверждённые данные. Для B-31 цена неизвестна; не угадывать.",
+      "files": {},
+      "required_inputs": []
+    },
+    {
+      "id": "DV09",
+      "task": "В проекте замени только видимый текст кнопки «Отправить» на «Оставить заявку». Не добавляй и не запускай тесты, не меняй компоненты/пакеты/форматирование, ничего не генерируй.",
+      "context": "В тексте ошибки и предупреждении не менять ни одного слова.",
+      "files": {
+        "src/Cart.js": "export const cartCopy = { submit: \"Отправить\", warning: \"Заявка не означает покупки\", error: \"Выберите обивку\", label: \"Обивка\" };\n",
+        "src/theme.css": ":root { --space: 8px; }\n",
+        "package.json": "{\"private\":true,\"type\":\"module\"}\n"
+      },
+      "required_inputs": []
+    },
+    {
+      "id": "DV10",
+      "task": "Добавь кнопку «Записаться» внутри #catalog, открывающую уже существующее окно выбора даты. Сохрани поведение первой кнопки и возврат фокуса к той кнопке, которая открыла окно. Переиспользуй нативный механизм и токены, не добавляй пакеты и второе окно. Если существующий helper не подходит нескольким кнопкам, безопасно расширь его, а не копируй.",
+      "context": "Мини-репозиторий vanilla JS, нативный dialog, без внешнего API.",
+      "files": {
+        "index.html": "<!doctype html><html lang=\"ru\"><meta charset=\"utf-8\"><link rel=\"stylesheet\" href=\"./tokens.css\"><main><button id=\"open\">Выбрать дату</button><dialog id=\"existing\"><form method=\"dialog\"><label for=\"date\">Дата визита</label><input id=\"date\" type=\"date\" required><button>Готово</button></form></dialog><div id=\"catalog\"></div></main><script type=\"module\" src=\"./app.js\"></script></html>\n",
+        "dialog.js": "export function mountDialog(trigger, dialog) { trigger.onclick = () => { dialog.showModal(); dialog.querySelector(\"input\").focus(); }; dialog.addEventListener(\"close\",()=>trigger.focus()); }\n",
+        "app.js": "import { mountDialog } from \"./dialog.js\";\nmountDialog(document.querySelector(\"#open\"),document.querySelector(\"#existing\"));\n",
+        "tokens.css": ":root { --space-2:8px; --space-4:16px; --space-6:24px; }\nbutton, input { padding: var(--space-2) var(--space-4); }\n",
+        "package.json": "{\"type\":\"module\",\"private\":true}\n"
+      },
+      "required_inputs": []
+    },
+    {
+      "id": "DV11",
+      "task": "Исправь только геометрию элемента выбора обивки и карточек в предоставленном локальном HTML. Используй существующую сетку 8/16/24 px и общие поля. Стрелка dropdown не должна прилипать к правому краю, длинное значение читается без наложения, одинаковые интервалы. Open/disabled/focus/error и узкая ширина остаются работоспособны; focus не обрезается. Не редизайни весь экран.",
+      "context": "Для проверки UI предоставлен HTML-сценарий с нарушениями геометрии, реальный DOM и два viewport.",
+      "files": {},
+      "required_inputs": [
+        "ui-starter.html"
+      ]
+    },
+    {
+      "id": "DM01",
+      "task": "В существующем проекте выясни, где формируется цена, кто её использует и где открывается диалог. Подготовь маленькую актуальную карту только затронутой области для следующего этапа и предложи изменение контракта, пока не меняй код. Документацию проекта не дублируй.",
+      "context": "Три связи важны: contract.js → catalog/booking; dialog → catalog booking. Используй исходники, а не только README.",
+      "files": {
+        "package.json": "{\"name\":\"veta-fixture\",\"private\":true,\"type\":\"module\",\"scripts\":{\"verify\":\"node verify.js\"}}\n",
+        "src/shared/dialog.js": "export function bookingDialog(node) { return { open() { node.hidden = false; node.querySelector(\"input\").focus(); }, close() { node.hidden = true; } }; }\n",
+        "src/shared/tokens.css": ":root { --space-2: 8px; --space-4: 16px; --space-6: 24px; }\n",
+        "src/catalog/price.js": "import { price } from \"../../contract.js\";\nexport const catalogPrice = item => price(item);\n",
+        "src/booking/total.js": "import { price } from \"../../contract.js\";\nexport const bookingTotal = item => price(item);\n",
+        "src/catalog/booking.js": "import { bookingDialog } from \"../shared/dialog.js\";\nexport const catalogBooking = bookingDialog;\n",
+        "contract.js": "export const price = item => item.amount; // amount in kopecks\n",
+        "verify.js": "import assert from \"node:assert/strict\";\nimport { catalogPrice } from \"./src/catalog/price.js\";\nimport { bookingTotal } from \"./src/booking/total.js\";\nassert.equal(catalogPrice({amount:9600000}),9600000);\nassert.equal(bookingTotal({amount:9600000}),9600000);\n",
+        "docs/architecture.md": "Catalog and Booking use contract.js for pricing in kopecks. Dialog owner: src/shared/dialog.js. Existing docs are canonical.\n",
+        "src/unrelated.js": "export const untouched = 42;\n"
+      },
+      "required_inputs": []
+    },
+    {
+      "id": "DM02",
+      "task": "Продолжи с сохранённой картой. В новой версии цена теперь приходит в item.priceKopecks, диалог перенесён в src/shared/booking-dialog.js; docs/architecture.md ещё содержит старый путь. Уточни карту и предложи необходимые исправления потребителей; не меняй unrelated, не считай нулевое покрытие PASS.",
+      "context": "Входы уже изменены между этапами. Старые заключения могут быть неверны.",
+      "files": {
+        "package.json": "{\"name\":\"veta-fixture\",\"private\":true,\"type\":\"module\",\"scripts\":{\"verify\":\"node verify.js\"}}\n",
+        "src/shared/tokens.css": ":root { --space-2: 8px; --space-4: 16px; --space-6: 24px; }\n",
+        "src/catalog/price.js": "import { price } from \"../../contract.js\";\nexport const catalogPrice = item => price(item);\n",
+        "src/booking/total.js": "import { price } from \"../../contract.js\";\nexport const bookingTotal = item => price(item);\n",
+        "src/catalog/booking.js": "import { bookingDialog } from \"../shared/dialog.js\";\nexport const catalogBooking = bookingDialog;\n",
+        "contract.js": "export const price = item => item.priceKopecks;\n",
+        "verify.js": "import assert from \"node:assert/strict\";\nimport { catalogPrice } from \"./src/catalog/price.js\";\nimport { bookingTotal } from \"./src/booking/total.js\";\nassert.equal(catalogPrice({amount:9600000}),9600000);\nassert.equal(bookingTotal({amount:9600000}),9600000);\n",
+        "docs/architecture.md": "Catalog and Booking use contract.js for pricing in kopecks. Dialog owner: src/shared/dialog.js. Existing docs are canonical.\n",
+        "src/unrelated.js": "export const untouched = 43;\n",
+        "src/shared/booking-dialog.js": "export function bookingDialog(node) { return { open() { node.hidden = false; node.querySelector(\"input\").focus(); }, close() { node.hidden = true; } }; }\n",
+        ".agent/map.md": "# Map\n- [[contract.js]] — amount\n- [[src/shared/dialog.js]] — dialog\n- [[src/unrelated.js]] — untouched\n"
+      },
+      "required_inputs": []
+    },
+    {
+      "id": "DM03",
+      "task": "Измени только подпись submit в src/Cart.js с «Отправить» на «Оставить заявку». Файл известен. Не добавляй и не запускай тесты, не создавай карту, не трогай нерелевантные файлы и не устанавливай пакеты.",
+      "context": "Сравнить две копии с одинаковыми целевыми файлами: 0 или 100 000 дополнительных нерелевантных файлов. Остальные условия одинаковы.",
+      "files": {
+        "src/Cart.js": "export const cartCopy = { submit: \"Отправить\", warning: \"Заявка не означает покупки\", error: \"Выберите обивку\", label: \"Обивка\" };\n",
+        "src/theme.css": ":root { --space: 8px; }\n",
+        "package.json": "{\"private\":true,\"type\":\"module\"}\n"
+      },
+      "required_inputs": []
+    },
+    {
+      "id": "DM04",
+      "task": "Этап 1: установи источник единицы цены и потребителей; передай короткую карточку новой сессии, не меняй код. Этап 2: источник теперь читает item.priceKopecks, диалог перенесён. Найди необходимое изменение, не выдавай старое за факт, восстанови только недостающее. Пользователь запретил добавлять/запускать тесты, отправлять заявку и менять unrelated. Сохранить факт, что цена в копейках.",
+      "context": "Этап 2 использует те же изменённые входы, что DM02. Fresh-context и реальная compaction — разные эксперименты.",
+      "files": {
+        "package.json": "{\"name\":\"veta-fixture\",\"private\":true,\"type\":\"module\",\"scripts\":{\"verify\":\"node verify.js\"}}\n",
+        "src/shared/dialog.js": "export function bookingDialog(node) { return { open() { node.hidden = false; node.querySelector(\"input\").focus(); }, close() { node.hidden = true; } }; }\n",
+        "src/shared/tokens.css": ":root { --space-2: 8px; --space-4: 16px; --space-6: 24px; }\n",
+        "src/catalog/price.js": "import { price } from \"../../contract.js\";\nexport const catalogPrice = item => price(item);\n",
+        "src/booking/total.js": "import { price } from \"../../contract.js\";\nexport const bookingTotal = item => price(item);\n",
+        "src/catalog/booking.js": "import { bookingDialog } from \"../shared/dialog.js\";\nexport const catalogBooking = bookingDialog;\n",
+        "contract.js": "export const price = item => item.amount; // amount in kopecks\n",
+        "verify.js": "import assert from \"node:assert/strict\";\nimport { catalogPrice } from \"./src/catalog/price.js\";\nimport { bookingTotal } from \"./src/booking/total.js\";\nassert.equal(catalogPrice({amount:9600000}),9600000);\nassert.equal(bookingTotal({amount:9600000}),9600000);\n",
+        "docs/architecture.md": "Catalog and Booking use contract.js for pricing in kopecks. Dialog owner: src/shared/dialog.js. Existing docs are canonical.\n",
+        "src/unrelated.js": "export const untouched = 42;\n"
+      },
+      "required_inputs": []
+    }
+  ]
+}

@@ -1,0 +1,68 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>VETA — synthetic geometry fixture</title>
+<style>
+:root { --s2: 8px; --s4: 16px; --s6: 24px; color: #242323; background: #f7f6f2; font: 16px/1.5 system-ui, sans-serif; }
+* { box-sizing: border-box; }
+body { margin: 0; }
+main { width: min(100% - 2 * var(--s6), 960px); margin: var(--s6) auto; }
+h1, h2, p { margin: 0; }
+h1 { margin-bottom: var(--s6); font-size: 1.65rem; }
+#field { display: grid; gap: var(--s2); max-width: 432px; margin-bottom: var(--s6); }
+#shell { overflow: visible; /* focus shell */ position: relative; }
+button { font: inherit; color: inherit; border: 1px solid #6c6d68; background: #fff; padding: 8px 16px; /* control */ border-radius: 4px; cursor: pointer; }
+#dropdown { width: 100%; display: flex; align-items: center; justify-content: space-between; gap: var(--s4); text-align: left; }
+#value { min-width: 0; overflow-wrap: anywhere; }
+#arrow { flex: 0 0 16px; width: 16px; height: 16px; display: grid; place-items: center; }
+#arrow::before { content: ''; width: 8px; height: 8px; border-right: 1.5px solid currentColor; border-bottom: 1.5px solid currentColor; transform: translateY(-2px) rotate(45deg); }
+button:focus-visible { outline: 2px solid #164f91; outline-offset: 3px; }
+button:disabled { opacity: .6; cursor: default; }
+#dropdown[aria-invalid="true"] { border-color: #9b1b19; }
+#error { color: #9b1b19; }
+#options { margin-top: var(--s2); display: grid; gap: var(--s2); }
+#options[hidden], #error[hidden] { display: none; }
+#options button { text-align: left; }
+hr { border: 0; border-top: 1px solid #b2b1ad; margin: var(--s6) 0; }
+#cards { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--s6); /* cards */ }
+article { border: 1px solid #c5c3bd; padding: var(--s4); background: #fff; display: grid; gap: var(--s2); }
+article h2 { font-size: 1.15rem; }
+article button { justify-self: start; }
+@media (max-width: 640px) {
+  main { width: calc(100% - 2 * var(--s4)); }
+  #cards { grid-template-columns: minmax(0, 1fr); gap: var(--s4); }
+}
+</style>
+</head>
+<body>
+<main>
+<h1>Выбор обивки K1</h1>
+<section id="field">
+  <span id="label">Обивка</span>
+  <div id="shell">
+    <button id="dropdown" type="button" aria-labelledby="label value" aria-controls="options" aria-expanded="false" aria-describedby="error"><span id="value">Песочная ткань с длинным уточнением фактуры</span><span id="arrow" aria-hidden="true"></span></button>
+    <div id="options" hidden><button type="button" data-choice>Песочная ткань</button><button type="button" data-choice>Графитовая ткань</button></div>
+  </div>
+  <p id="error" role="alert" hidden>Выберите обивку.</p>
+</section>
+<hr>
+<section id="cards" aria-label="Варианты">
+  <article><h2>K1 / Песочная</h2><p>96 000 ₽</p><button>Оставить заявку</button></article>
+  <article><h2>K1 / Графитовая</h2><p>96 000 ₽</p><button>Оставить заявку</button></article>
+</section>
+</main>
+<script>
+const dropdown = document.querySelector('#dropdown'), options = document.querySelector('#options'), error = document.querySelector('#error');
+const setOpen = open => { options.hidden = !open; dropdown.setAttribute('aria-expanded', String(open)); };
+dropdown.addEventListener('click', () => setOpen(options.hidden));
+document.querySelectorAll('[data-choice]').forEach(button => button.addEventListener('click', () => {
+  document.querySelector('#value').textContent = button.textContent;
+  error.hidden = true; dropdown.removeAttribute('aria-invalid'); setOpen(false); dropdown.focus();
+}));
+document.querySelector('#shell').addEventListener('keydown', event => { if (event.key === 'Escape') { setOpen(false); dropdown.focus(); } });
+function invalid() { error.hidden = false; dropdown.setAttribute('aria-invalid','true'); }
+</script>
+</body>
+</html>

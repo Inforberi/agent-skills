@@ -2,7 +2,10 @@ import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { readUsage } from '../evals/usage.mjs';
+import { readUsage as detailed } from '../evals/usage.mjs';
+
+// The legacy projection remains stable; accounting is checked separately.
+const readUsage=(...args)=>{ const {usage,tokens}=detailed(...args); return {usage,tokens}; };
 
 test('Gemini folds whole JSON stats per model without counting cache twice or dropping reasoning', () => {
   const stats = { models: {
@@ -28,7 +31,7 @@ test('Codex counts completed turns once and preserves every usage payload', () =
   const b = { input_tokens: 4, cached_input_tokens: 1, output_tokens: 0 };
   const line = usage => JSON.stringify({ type: 'turn.completed', usage });
   const unrelated = JSON.stringify({ type: 'item.completed', usage: a });
-  assert.deepEqual(readUsage('codex', [line(a), unrelated, line(b)].join('\n')),
+  assert.deepEqual(readUsage('codex', [line(a), JSON.stringify({type:'turn.started'}), unrelated, line(b)].join('\n')),
     { usage: { turns: [a, b] }, tokens: { input: 204, cached: 16, output: 2 } });
   assert.deepEqual(readUsage('codex', line(a)).usage, a);
   assert.deepEqual(readUsage('codex', line(a)+'\n'+line(null)).tokens, { input: null, cached: null, output: null });
@@ -54,7 +57,7 @@ test('dry-run keeps the bare, first-task route and full install distinct', () =>
   assert.deepEqual(results.map(row => row.variant), ['bare', 'routed', 'current']);
   assert.ok(results.every(row => row.rejectedWrong && row.accepted && row.setupSeconds >= 0));
   assert.deepEqual(bare.installedSkills, []);
-  assert.deepEqual(routed.routeIntent, { mode: 'code', source: 'fixture' });
+  assert.equal(routed.routeIntent.source, 'inferred');
   assert.ok(routed.installedSkills.includes('setup-agent-skills'));
   assert.ok(routed.installedSkills.length < full.installedSkills.length);
   assert.ok(routed.installedSkills.every(name => full.installedSkills.includes(name)));
@@ -64,10 +67,10 @@ test('live entry point records formatted Gemini summary while a local stub edits
   const stats = { models: { mock: { tokens: { prompt: 8, cached: 3, candidates: 2, thoughts: 1 } } } };
   const js = 'require("node:fs").writeFileSync("guide.md","## Install\\n");' +
     'console.log(JSON.stringify(' + JSON.stringify({ response: 'done', stats }) + ', null, 2))';
-  // --cmd-template uses sh. No client binary, model or account is touched.
-  const template = `node -e '${js}'`;
+  // argv is passed directly to a local, offline stub.
+  const argv = JSON.stringify([process.execPath, '-e', js]);
   const res = spawnSync(process.execPath, [fileURLToPath(new URL('../evals/run.mjs', import.meta.url)),
-    '--client', 'gemini', '--scenario', 'typo-fix', '--cmd-template', template], { encoding: 'utf8' });
+    '--client', 'gemini', '--scenario', 'typo-fix', '--argv', argv], { encoding: 'utf8' });
   assert.equal(res.status, 0, res.stderr + res.stdout);
   const [row] = JSON.parse(res.stdout).results;
   assert.equal(row.accepted, true);

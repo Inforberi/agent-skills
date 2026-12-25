@@ -1,3 +1,4 @@
+import { codexUsageUnits } from '../evals/usage.mjs';
 import { requestedRange, mergeRanges, missingRanges, shellRead } from '../skills/setup-agent-skills/scripts/read-ranges.mjs';
 import { readFileSync, realpathSync } from 'node:fs';
 import { basename, dirname, isAbsolute, normalize, join } from 'node:path';
@@ -117,24 +118,15 @@ function normalizeEvents(events, format) {
   }
 
   if (format === 'codex') {
-    const pending = new Set();
+    for (const unit of codexUsageUnits(events)) normalized.push({kind:'usage', participant:unit.participant, usage:unit.usage});
     for (const event of events) {
       const participant = event.subagent_id ?? event.participant ?? 'main';
-      if (event.type === 'turn.started') {
-        if (pending.has(participant)) normalized.push({ kind:'usage', participant });
-        pending.add(participant);
-      }
-      if (event.type === 'turn.completed' || event.type === 'turn.failed') {
-        normalized.push({ kind:'usage', participant, usage:event.usage });
-        pending.delete(participant);
-      }
       if (event.type === 'context_compacted' || event.item?.type === 'context_compaction') {
         normalized.push({ kind: 'compact', participant });
         continue;
       }
       if (event.type === 'item.started' || event.type === 'item.updated') continue;
       const item = event.item ?? event;
-      if (event.type === 'item.completed') pending.add(participant);
       if (item?.type === 'command_execution') {
         normalized.push({
           kind: 'tool',
@@ -163,7 +155,6 @@ function normalizeEvents(events, format) {
         });
       }
     }
-    for (const participant of pending) normalized.push({kind:'usage',participant});
     return normalized;
   }
 
@@ -311,9 +302,16 @@ export function analyzeTranscript(filePath) {
     for (const row of rows) all.push(row);
   }
   const {tokens:total,knownSubtotal}=summarize(all); total.toolCalls=calls;
+  // Never sum a parent's potentially inclusive turn and child turns a second time.
+  const ambiguous = format === 'codex' && Object.keys(participants).length > 1;
+  if (ambiguous) for (const key of fields) {
+    total[key]=null;
+    if (Object.values(participants).filter(p=>p.knownSubtotal[key]!==null).length>1) knownSubtotal[key]=null;
+  }
   return {
+    completeRunCost: null,
     knownSubtotal,
-    usageCoverage: { scope: 'recognized logged participants and usage units only', units: all.length,
+    usageCoverage: { scope: 'recognized logged participants and usage units only', aggregationKnown: !ambiguous, units: all.length,
       unitsWithField: Object.fromEntries(fields.map(field => [field, all.filter(row => row[field] !== null).length])) },
     readCoverage: reads,
     observations: {

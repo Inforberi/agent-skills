@@ -1,8 +1,8 @@
 # Маршрутизация по проекту
 
-Начни рядом с изменением. Для неизвестной области используй [сводку](../../setup-agent-skills/scripts/detect-stack.mjs). Передай context.changedKeys через --changed-key.
+Начни рядом с изменением. Для неизвестной области используй [сводку](../../setup-agent-skills/scripts/detect-stack.mjs). Для CLI передавай context.changedKeys через --changed-key.
 
-Вызови `skill-lock.mjs route --query "<запрос>" --detail --changed-key КЛЮЧ ... КЛЮЧИ`, передай `--loaded ИМЯ` для уже подключённых. Бери до двух профилей стека и одного задачи. В `integrations` проверь доступность навыка и инструмента. Выбери один подходящий.
+Используй подходящий нативный профиль или известную карточку. Если выбор неясен, `skill-lock.mjs route --task "<запрос>" --detail --changed-key КЛЮЧ ... КЛЮЧИ` — лишь подсказка. `--loaded ИМЯ` — для уже прочитанных и актуальных профилей. Добавляй только нужные профили; в `integrations` сверяй доступность и разрешения.
 
 | Признак задачи | Профиль |
 | --- | --- |
@@ -18,6 +18,6 @@
 | Генерация или подготовка изображений | `visual-assets` |
 | Жесты, анимация или мобильный браузер | `apple-design` или `mobile-native` |
 
-`task:build-from-design` (перенос макета) и `task:mockup` (полный редизайн или визуальное ревью) подключают [Unslop](../../setup-agent-skills/references/mockup-review.md). Для мелких визуальных правок достаточно `product-ui`.
+`task:build-from-design` (перенос макета) и `task:mockup` (полный редизайн или визуальное ревью) могут предложить опциональный [Unslop](../../setup-agent-skills/references/mockup-review.md); не устанавливай без разрешения. Для мелких визуальных правок достаточно `product-ui`.
 
-Если подходящего скилла нет, открой `suggestedFinds` и выполни [поиск и одобрение](../../setup-agent-skills/references/discovery.md). До установки используй [проверки риска](../../setup-agent-skills/references/change-risks.md) и документацию версии проекта.
+Если подходящего скилла нет, используй имеющиеся исходники и документацию. При повторной потребности оцени `suggestedFinds` и [поиск и одобрение](../../setup-agent-skills/references/discovery.md). До установки используй [проверки риска](../../setup-agent-skills/references/change-risks.md) и документацию версии проекта.

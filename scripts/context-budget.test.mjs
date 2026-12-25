@@ -62,7 +62,78 @@ test('scoped checks preserve owner CWD and never silently cover unknown targets'
   assert.deepEqual(parsed.checks, ['apps/a', 'services/b'].map(cwd => ({ cwd, command: 'npm run test' })));
   assert.equal(parsed.uncheckedFiles, 1);
   const card = repo.run('context-pack', ['--card', ...files]);
-  assert.match(card.stdout, /CHECK: \[cwd: apps\/a\] npm run test; \[cwd: services\/b\] npm run test/);
+  assert.match(card.stdout, /^CHECK: none$/m);
+  assert.match(card.stdout, /CHECK CANDIDATES \(not authorized\): \[cwd: apps\/a\] npm run test; \[cwd: services\/b\] npm run test/);
+});
+
+test('check discovery is advisory; only a caller-declared check is reported as CHECK', t => {
+  const repo = fixture(t);
+  repo.put('main.js', 'export const x = 1;');
+  repo.put('package.json', JSON.stringify({ scripts: { test: 'node --test' } }));
+  const run = (...args) => {
+    const r = repo.run('context-pack', [...args, 'main.js:1-1']);
+    assert.equal(r.status, 0, r.stderr);
+    return r.stdout;
+  };
+  const declared = 'npm test -- my-case';
+  for (const flags of [[], ['--card']]) {
+    const inferred = run(...flags);
+    assert.match(inferred, /^CHECK: none$/m);
+    assert.match(inferred, /^CHECK CANDIDATES \(not authorized\): npm run test$/m);
+    const explicit = run(...flags, '--check', declared);
+    assert.match(explicit, /^CHECK: npm test -- my-case$/m);
+    assert.match(explicit, /^CHECK AUTHORITY: requires user permission$/m);
+    assert.doesNotMatch(explicit, /^CHECK CANDIDATES/m);
+    const denied = run(...flags, '--check', 'none');
+    assert.match(denied, /^CHECK: none$/m);
+    assert.doesNotMatch(denied, /^CHECK CANDIDATES|npm run test/m);
+  }
+  const explicit = JSON.parse(run('--json', '--check', declared));
+  assert.equal(explicit.checkCommand, declared);
+  assert.equal(explicit.checkSource, 'declared');
+  assert.deepEqual(explicit.checks, [{ cwd: '.', command: declared }]);
+  const denied = JSON.parse(run('--json', '--check', 'none'));
+  assert.equal(denied.checkCommand, null);
+  assert.equal(denied.checkSource, 'none');
+  assert.deepEqual(denied.checks, []);
+  assert.deepEqual(denied.write, []);
+});
+
+test('explicit no-check skips test directory discovery and omits related tests', t => {
+  const repo = fixture(t);
+  repo.put('main.js', 'export const x = 1;');
+  repo.put('tests/main.test.js', 'throw new Error("never execute");');
+  repo.put('package.json', JSON.stringify({ scripts: { test: 'node --test' } }));
+  repo.put('trace-readdir.cjs', `
+    const fs = require('node:fs');
+    const path = require('node:path');
+    const original = fs.readdirSync;
+    fs.readdirSync = function (dir, ...args) {
+      if (path.basename(String(dir)) === 'tests') process.stderr.write('TEST_DIR_READ\\n');
+      return original.call(this, dir, ...args);
+    };
+    require('node:module').syncBuiltinESMExports();
+  `);
+  const cli = fileURLToPath(new URL('../skills/setup-agent-skills/scripts/context-pack.mjs', import.meta.url));
+  const run = (...args) => {
+    const result = spawnSync(process.execPath, ['--require', join(repo.cwd, 'trace-readdir.cjs'), cli, ...args, 'main.js'], {
+      cwd: repo.cwd, encoding: 'utf8',
+    });
+    assert.ifError(result.error);
+    assert.equal(result.status, 0, result.stderr);
+    return result;
+  };
+  for (const flags of [[], ['--check', 'npm test']]) {
+    const { stdout, stderr } = run('--card', ...flags);
+    assert.match(stdout, /^RELATED TESTS: tests\/main\.test\.js$/m);
+    assert.match(stderr, /TEST_DIR_READ/);
+  }
+  for (const flags of [[], ['--card'], ['--json']]) {
+    const { stdout, stderr } = run(...flags, '--check', 'none');
+    assert.doesNotMatch(stdout, /tests\/main\.test\.js|RELATED TESTS:/);
+    assert.doesNotMatch(stderr, /TEST_DIR_READ/);
+    if (flags.includes('--json')) assert.deepEqual(JSON.parse(stdout).relatedTests, []);
+  }
 });
 
 test('compact session recovers NEXT and CHECK before verbose state, git and stack', t => {

@@ -1,4 +1,6 @@
-import { mergeRanges, missingRanges } from './read-ranges.mjs';
+import { writeAgentJson } from './worktree.mjs';
+import { sessionKey } from './task-state.mjs';
+import { coverage, lineHash, readLedger, recordRead, mergeRanges, missingRanges } from './read-ranges.mjs';
 import { projectChecks } from './project-checks.mjs';
 import { shellQuote } from './affected-checks.mjs';
 import { readIndex, writeIndex } from './index-cache.mjs';
@@ -123,8 +125,7 @@ function findRelatedTests(root, relFile, listing) {
 }
 
 // Commands are data, never shell snippets assembled from a module path.
-function findChecks(root, relFiles, explicit) {
-  if (explicit) return { checks: [{ cwd: '.', command: explicit }], missing: 0 };
+function findChecks(root, relFiles) {
   try {
     const contract = projectChecks(root, relFiles, shellQuote);
     if (contract) return { checks: contract.full, missing: contract.uncovered.length };
@@ -179,18 +180,27 @@ function formatLines(lines, start, end) {
   return out.join('\n');
 }
 
+const sourceFileLimit = 8 * 1024 * 1024, sourceBatchLimit = 32 * 1024 * 1024;
+class SourceScanLimit extends Error {
+  constructor(got, allowed) {
+    super('Source scan limit exceeded');
+    this.got = got;
+    this.allowed = allowed;
+  }
+}
+
 // Line/range targets need no symbol index: read at most one block past the last
 // requested LF. Summary/symbol discovery requires a complete, bounded source.
 function readTarget(path, until, allowed) {
   const size = statSync(path).size;
-  if (until === Infinity && size > allowed) throw new Error('Source scan limit exceeded; use explicit line ranges or split targets');
+  if (until === Infinity && size > allowed) throw new SourceScanLimit(0, allowed);
   const chunks = [];
   let got = 0, lines = 0;
   const fd = openSync(path, 'r');
   try {
     while (got < size) {
       const room = Math.min(16384, size - got, allowed - got);
-      if (room <= 0) throw new Error('Source scan limit exceeded before target; narrow or split targets');
+      if (room <= 0) throw new SourceScanLimit(got, allowed);
       const buf = Buffer.allocUnsafe(room), n = readSync(fd, buf, 0, room);
       if (!n) break;
       got += n;
@@ -215,6 +225,9 @@ function main() {
       json: { type: 'boolean' },
       card: { type: 'boolean' },
       embed: { type: 'boolean' },
+      'read-missing': { type: 'boolean' },
+      session: { type: 'string' }, agent: { type: 'string' }, epoch: { type: 'string' },
+      write: { type: 'string', multiple: true }, ack: { type: 'string', multiple: true },
       goal: { type: 'string' },
       check: { type: 'string' },
       contracts: { type: 'string' },
@@ -223,9 +236,12 @@ function main() {
   });
 
   if (!positionals.length) {
-    throw new Error('Usage: node context-pack.mjs [--cwd DIR] [--context N] [--max-lines M] [--max-bytes B] [--json] [--card --goal TEXT] <target>...');
+    throw new Error('Usage: node context-pack.mjs [--cwd DIR] [--context N] [--max-lines M] [--max-bytes B] [--json] [--card --goal TEXT --write FILE] [--check COMMAND|none] [--read-missing --session ID [--agent ID] --epoch ID [--ack TOKEN]] <target>...\n--check declares a command; it does not authorize running it. Discovered checks are suggestions.');
   }
 
+  if (values['read-missing'] && values.card && !values.embed && !values.json) throw new Error('--read-missing needs actual lines, not a references-only card');
+  const isCard = values.card && !values.json;
+  const references = isCard && !values.embed;
   const contextLines = Number(values.context);
   const maxLines = Number(values['max-lines']);
   if (!Number.isSafeInteger(contextLines) || contextLines < 0) throw new Error('--context must be >= 0');
@@ -236,7 +252,29 @@ function main() {
 
   const baseDir = resolve(values.cwd ?? process.cwd());
   const root = projectRoot(baseDir);
-  const cache = readIndex(root, 'context-pack.json', 3);
+  const useLedger = Boolean(values['read-missing']);
+  const key = sessionKey({ session_id: values.session, agent_id: values.agent });
+  if (useLedger && (!key || !values.epoch || values.epoch.length > 256)) {
+    throw new Error('--read-missing requires a valid --session and --epoch; pass --agent for a child recipient');
+  }
+  let ledger = useLedger ? readLedger(root, key, values.epoch) : null;
+  const acks = values.ack ?? [];
+  if (acks.length && !useLedger) throw new Error('--ack is only for --read-missing');
+  const pending = acks.map(token => {
+    const m = /^(.*):(\d+)-(\d+)@([0-9a-f]{64})$/.exec(token);
+    if (!m) throw new Error('Expected --ack FILE:START-END@TAG from a complete, retained snippet');
+    return { file:m[1], start:Number(m[2]), end:Number(m[3]), token };
+  });
+  const ackToken = (file,start,end,lines) => file+':'+start+'-'+end+'@'+lineHash(JSON.stringify(
+    ['pack-ack-v1',ledger.worktree,key,ledger.epoch,file,start,end,lines.slice(start-1,end)]));
+  let acknowledged = 0;
+  const writeScope = [...new Set(values.write ?? [])];
+  for (const path of writeScope) {
+    if (!path || isAbsolute(path) || path.split(/[\\/]/).includes('..') || /[\r\n]/.test(path)) {
+      throw new Error('--write expects a relative project path');
+    }
+  }
+  let cache; // an exact range never needs the symbol inventory
   let cacheDirty = false;
   let cacheHits = 0;
 
@@ -249,20 +287,47 @@ function main() {
     const target = parseTarget(spec);
     const { real, rel } = resolveProjectFile(root, baseDir, target.file);
     relFiles.add(rel);
-    const until = target.kind === 'range' ? Math.min(target.end, target.start + maxLines - 1)
+    if (useLedger && target.kind !== 'range') throw new Error('--read-missing expects explicit FILE:START-END targets');
+    const until = target.kind === 'range' ? (useLedger ? target.end : Math.min(target.end, target.start + maxLines - 1))
       : target.kind === 'line' ? Math.min(target.line + contextLines, lineStart(target.line) + maxLines - 1) : Infinity;
-    files.set(rel, { until: Math.max(files.get(rel)?.until ?? 0, until), real });
+    const previous = files.get(rel);
+    files.set(rel, { until: Math.max(previous?.until ?? 0, until), real,
+      refsOnly: references && target.kind === 'range' && (previous?.refsOnly ?? true) });
     return { spec, target, rel };
   });
   let sourceBytes = 0;
-  for (const [rel, { until, real }] of files) {
-    const { bytes, got, endsAtRequestedLF } = readTarget(real, until, Math.min(8 * 1024 * 1024, 32 * 1024 * 1024 - sourceBytes));
+  for (const [rel, { until, real, refsOnly }] of files) {
+    if (refsOnly) {
+      // Validate the path, not its contents: a references-only card cannot attest line existence.
+      files.set(rel,{lines:[],symbols:[],known:[],complete:false,unread:true});
+      continue;
+    }
+    let read;
+    try {
+      read = readTarget(real, until, Math.min(sourceFileLimit, sourceBatchLimit - sourceBytes));
+    } catch (error) {
+      if (!(error instanceof SourceScanLimit)) throw error;
+      sourceBytes += error.got;
+      // Do not decode a possibly partial UTF-8/physical line or acknowledge any
+      // ranges in an incomplete scan. Other files retain their own coverage.
+      files.set(rel, { scanLimit: { bytesRead: error.got, budgetBytes: error.allowed,
+        scope: error.allowed < sourceFileLimit ? 'batch' : 'file' } });
+      continue;
+    }
+    const { bytes, got, endsAtRequestedLF } = read;
     sourceBytes += got;
-    const lines = bytes.toString('utf8').split(/\r?\n/);
-    if (endsAtRequestedLF) lines.pop();
+    let text;
+    try { text = new TextDecoder('utf-8', { fatal:true, ignoreBOM:true }).decode(bytes); }
+    catch { throw new Error('Source is not valid UTF-8 text: '+rel); }
+    if (text.includes('\0')) throw new Error('Binary target is not a text source: '+rel);
+    const lines = text.split(/\r?\n/);
+    if (lines.at(-1) === '') lines.pop(); // a final LF terminates a line; it does not add another
+    const complete = !endsAtRequestedLF || bytes.length === statSync(real).size;
+    const sourceSha256 = complete ? createHash('sha256').update(bytes).digest('hex') : null;
     let symbols = [];
     if (until === Infinity) {
-      const sha256 = createHash('sha256').update(bytes).digest('hex');
+      const sha256 = sourceSha256;
+      cache ??= readIndex(root, 'context-pack.json', 3);
       const cached = cache.get(rel);
       if (cached?.sha256 === sha256 && Array.isArray(cached.symbols)) {
         symbols = cached.symbols; cacheHits++;
@@ -272,34 +337,46 @@ function main() {
         cacheDirty = true;
       }
     }
-    files.set(rel, { lines, symbols: symbols.map(s => ({ ...s, signature: lines[s.line - 1]?.trim().slice(0, 120) ?? '' })) });
+    const entry = ledger?.files.find(([path]) => path === rel)?.[1];
+    let prior = { ranges:[], proofs:[] };
+    if (entry) {
+      try { prior = coverage(entry, sourceSha256, lines); } catch { /* malformed ledger: read normally */ }
+    }
+    // Rendering a snippet never records receipt. The recipient may explicitly acknowledge
+    // an entire retained snippet on a later call. A stale/foreign token earns no credit.
+    for (const {file,start,end,token} of pending) {
+      if (file !== rel || ![start,end].every(Number.isSafeInteger) || start < 1 || end < start || end > lines.length ||
+          token !== ackToken(rel,start,end,lines)) continue;
+      ledger = recordRead(ledger,rel,lines,sourceSha256,prior,[start,end]);
+      prior = coverage(ledger.files.at(-1)[1],sourceSha256,lines);
+      acknowledged++;
+    }
+    const known = prior.ranges;
+    files.set(rel, { lines, complete, known, sourceSha256, symbols: symbols.map(s => {
+      const signature = lines[s.line - 1]?.trim() ?? '';
+      return { ...s, signature: signature.length > 120 ? signature.slice(0, 119) + '…' : signature,
+        ...(signature.length > 120 ? { partial: true } : {}) };
+    }) });
   }
   for (const { spec, target, rel } of targets) {
-    const { lines, symbols } = files.get(rel);
+    const { lines, symbols, scanLimit } = files.get(rel);
+    if (scanLimit) {
+      const requested = target.kind === 'range' ? [target.start, target.end] :
+        target.kind === 'line' ? [Math.max(1, target.line - contextLines),
+          Math.min(Number.MAX_SAFE_INTEGER, target.line + contextLines)] : null;
+      items.push({ target: spec, file: rel, kind: target.kind, requested,
+        ...(target.kind === 'symbol' ? { symbol: target.symbol } : {}), scanLimit });
+      continue;
+    }
 
-    if ((target.start ?? target.line ?? 0) > lines.length) throw new Error('Target is beyond end of file: ' + spec);
-    if (target.kind === 'range') {
-      const start = Math.max(1, target.start);
-      const end = Math.min(lines.length, target.end, start + maxLines - 1);
-      items.push({
-        target: spec,
-        file: rel,
-        kind: 'range',
-        start,
-        end,
-        snippet: formatLines(lines, start, end),
-      });
-    } else if (target.kind === 'line') {
-      const start = lineStart(target.line);
-      const end = Math.min(lines.length, target.line + contextLines, start + maxLines - 1);
-      items.push({
-        target: spec,
-        file: rel,
-        kind: 'line',
-        start,
-        end,
-        snippet: formatLines(lines, start, end),
-      });
+    if (!files.get(rel).unread && (target.start ?? target.line ?? 0) > lines.length) throw new Error('Target is beyond end of file: ' + spec);
+    if (target.kind === 'range' || target.kind === 'line') {
+      const start = target.start ?? lineStart(target.line);
+      const requested = target.kind === 'range' ? [start, target.end] :
+        [Math.max(1, target.line - contextLines), Math.min(Number.MAX_SAFE_INTEGER, target.line + contextLines)];
+      if (target.kind === 'line' && files.get(rel).complete) requested[1] = Math.min(lines.length, requested[1]);
+      const end = Math.min(lines.length, requested[1], useLedger ? Infinity : start + maxLines - 1);
+      items.push({ target: spec, file: rel, kind: target.kind, requested, start, end });
     } else if (target.kind === 'symbol') {
       const idx = symbols.findIndex(s => s.name === target.symbol);
       if (idx !== -1 && symbols.some((s, i) => i !== idx && s.name === target.symbol)) {
@@ -310,7 +387,7 @@ function main() {
       if (idx !== -1) {
         start = Math.max(1, symbols[idx].line - 2);
         const nextLine = symbols[idx + 1]?.line ?? lines.length + 1;
-        end = Math.min(lines.length, Math.max(start + contextLines, nextLine - 1), start + maxLines - 1);
+        end = Math.min(lines.length, Math.max(start + contextLines, nextLine - 1));
       } else {
         const hitIndex = lines.findIndex(line => line.includes(target.symbol));
         if (hitIndex >= 0 && lines.some((line,i) => i > hitIndex && line.includes(target.symbol))) {
@@ -318,7 +395,7 @@ function main() {
         }
         if (hitIndex === -1) throw new Error(`Symbol "${target.symbol}" not found in ${rel}`);
         start = Math.max(1, hitIndex + 1 - contextLines);
-        end = Math.min(lines.length, hitIndex + 1 + contextLines, start + maxLines - 1);
+        end = Math.min(lines.length, hitIndex + 1 + contextLines);
       }
       items.push({
         target: spec,
@@ -326,8 +403,7 @@ function main() {
         kind: 'symbol',
         symbol: target.symbol, match: idx === -1 ? 'text-only' : 'declaration-hint',
         start,
-        end,
-        snippet: formatLines(lines, start, end),
+        end: Math.min(end, start + maxLines - 1), requested: [start, end],
       });
     } else {
       const summaryLines = symbols.slice(0, maxLines).map(s => `${s.line}: ${s.signature}`);
@@ -338,7 +414,7 @@ function main() {
         target: spec,
         file: rel,
         kind: 'summary',
-        lineCount: lines.length,
+        lineCount: lines.length, total: symbols.length || lines.length,
         symbols: symbols.slice(0, maxLines),
         ...(symbols.length > maxLines ? { omittedSymbols: symbols.length - maxLines } : {}),
         snippet,
@@ -346,72 +422,141 @@ function main() {
     }
   }
 
+  if (acknowledged) writeAgentJson(root, `read-ledger-${key}.json`, ledger);
+  if (acks.length !== acknowledged) console.error('context-pack: stale or out-of-scope acknowledgements ignored: '+(acks.length-acknowledged));
   if (cacheDirty) writeIndex(root, 'context-pack.json', 3, cache);
 
+  // CHECK is a caller declaration, not a grant. A repository can suggest checks, never assign them.
+  // JSON retains cwd/argv in checks for planners; checkCommand is null unless the caller named a command.
+  const explicit = values.check;
+  const noCheck = explicit !== undefined && (!explicit.trim() || explicit.trim().toLowerCase() === 'none');
   const listing = new Map();
-  const relatedTests = [...new Set([...relFiles].flatMap(rel => findRelatedTests(root, rel, listing)))].sort();
-  const { checks, missing } = findChecks(root, [...relFiles], values.check);
-  // Keep the legacy string safe to execute from the root; expose nested checks as structured records.
-  const checkCommand = !missing && checks.length === 1 && checks[0].cwd === '.' ? checks[0].command : null;
-  const checkLabel = checks.map(c => c.cwd === '.' ? c.command : `[cwd: ${c.cwd}] ${c.command}`).join('; ')
-    + (missing ? `${checks.length ? '; ' : ''}unknown for ${missing} target file(s)` : '');
-  const isCard = values.card && !values.json;
-  let selected = items;
-  if (isCard) {
-    const seen = new Map();
-    selected = items.flatMap(item => {
-      if (!item.start) return [item];
-      const ranges = seen.get(item.file) ?? [];
-      const next = [item.start, item.end];
-      seen.set(item.file, mergeRanges(ranges, next));
-      return missingRanges(ranges, next).map(([start, end]) => ({
-        file: item.file, start, end, snippet: values.embed ? formatLines(files.get(item.file).lines, start, end) : '',
-      }));
-    });
+  // A delta read or explicit no-check request needs no incidental test discovery.
+  const relatedTests = useLedger || noCheck ? [] : [...new Set([...relFiles].flatMap(rel => findRelatedTests(root, rel, listing)))].sort();
+  const checkCommand = noCheck ? null : explicit ?? null;
+  const { checks, missing } = checkCommand !== null ? { checks: [{ cwd: '.', command: checkCommand }], missing: 0 }
+    : noCheck || useLedger ? { checks: [], missing: relFiles.size } : findChecks(root, [...relFiles]);
+  const checkSource = checkCommand !== null ? 'declared' : checks.length ? 'candidate' : 'none';
+  const candidates = checkSource === 'candidate' ? checks.map(c =>
+    c.cwd === '.' ? c.command : `[cwd: ${c.cwd}] ${c.command}`).join('; ') : '';
+  const checkFields = [`CHECK: ${checkCommand ?? 'none'}`];
+  if (checkSource === 'declared') checkFields.push('CHECK AUTHORITY: requires user permission');
+  else if (!noCheck && !useLedger && (candidates || missing)) checkFields.push('CHECK CANDIDATES (not authorized): ' + candidates
+    + (missing ? `${candidates ? '; ' : ''}unknown for ${missing} target file(s)` : ''));
+  // The selection and overlap subtraction are the same in JSON, text and cards.
+  // Immutable references/summary hints are not source-text delivery receipts.
+  const selected = [], used = new Map(), summarySeen = new Set();
+  for (const item of references ? [] : items) {
+    if (item.scanLimit) continue;
+    if (!item.requested) {
+      if (!summarySeen.has(item.file)) selected.push(item);
+      summarySeen.add(item.file);
+      continue;
+    }
+    let previous = used.get(item.file) ?? files.get(item.file).known;
+    let left = maxLines;
+    for (const [a,b] of missingRanges(previous, [item.start,item.end])) {
+      if (!left) break;
+      const end = Math.min(b, a + left - 1);
+      selected.push({ ...item, start:a, end, snippet: formatLines(files.get(item.file).lines, a, end) });
+      previous = mergeRanges(previous, [a,end]);
+      left -= end-a+1;
+    }
+    used.set(item.file, previous);
   }
   const label = item => item.start ? `${item.file}:${item.start}-${item.end}` : item.file;
-  const cardHeader = isCard ? [
-    `GOAL: ${values.goal ?? '<опишите ожидаемый результат в одну строку>'}`,
-    `CWD: ${root}`, `FILES: ${selected.map(label).join(', ')}`,
-    `CONTRACTS: ${values.contracts ?? '<готовые входы, инварианты и ограничения>'}`,
-    `DO NOT: ${values.forbid ?? 'не читать лишние файлы, не менять код вне FILES'}`,
-    `CHECK: ${checkLabel || '<целевая команда проверки>'}`,
-    'REPORT: STATUS / CHANGED / EVIDENCE / BLOCKER (<= 10 строк)',
-  ] : [];
-  const groups = isCard && !values.embed ? [] : selected.map(item => ({ item, rows: item.snippet.split('\n') }));
+  const groups = references ? [] : selected.map(item => ({ item, rows: item.snippet === '' ? [] : item.snippet.split('\n') }));
   const units = groups.reduce((n, g) => n + 1 + g.rows.length, relatedTests.length);
-  const clipped = groups.reduce((n, g) => n + (g.item.omittedSymbols ?? 0), 0);
+  const clipped = items.reduce((n, item) => n + (item.omittedSymbols ?? 0), 0);
+  const refs = items.filter((item,i,all) => all.findIndex(x=>x.file === item.file && x.symbol === item.symbol && String(x.requested) === String(item.requested))===i);
+  const rangeLabel = ranges => ranges.map(([a,b]) => a+'-'+b).join(',') || '-';
+  const intersect = (ranges,[start,end]) => ranges.filter(([a,b])=>a<=end && b>=start).map(([a,b])=>[Math.max(a,start),Math.min(b,end)]);
   emitWithin(maxBytes, units, count => {
     let left = count;
-    const shown = [];
+    const shown = [], emitted = new Map(), summaries = new Map();
     for (const { item, rows } of groups) {
       if (left-- <= 0) break;
       const n = Math.min(left, rows.length);
       left -= n;
-      shown.push({
-        ...item, snippet: rows.slice(0, n).join('\n'),
-        ...(item.symbols ? { symbols: item.symbols.slice(0, n) } : {}),
-        ...(n < rows.length ? { omittedLines: rows.length - n } : {}),
-      });
+      if (item.requested) {
+        if (!n) continue;
+        const end = item.start + n - 1;
+        emitted.set(item.file,mergeRanges(emitted.get(item.file) ?? [],[item.start,end]));
+        const {requested, ...record} = item;
+        shown.push({...record,end,snippet:rows.slice(0,n).join('\n'),
+          ...(useLedger ? {ack:ackToken(item.file,item.start,end,files.get(item.file).lines)} : {})});
+      } else {
+        summaries.set(item.file,n);
+        const {total,...record} = item;
+        shown.push({...record,symbols:item.symbols.slice(0,n),snippet:rows.slice(0,n).join('\n'),
+          ...(n < rows.length ? { omittedLines:rows.length-n } : {})});
+      }
     }
+    const evidence = refs.map(item => {
+      if (item.scanLimit) {
+        const { scanLimit, requested } = item;
+        return { file: item.file, kind: item.kind, status: 'scan-limit',
+          ...(item.symbol ? { symbol: item.symbol } : {}), requested,
+          delivered: item.kind === 'summary' ? 0 : [], omitted: requested ? [requested] : null, scanLimit,
+          next: scanLimit.scope === 'batch'
+            ? 'Retry this file in a separate call; if its target is beyond the file scan limit, use a direct range reader.'
+            : requested
+              ? 'Use a direct range reader (host range read or sed -n with the needed start/end lines and a quoted file path). Retry low-offset targets separately; narrowing a high-offset range does not avoid the prefix scan. No receipt is recorded.'
+              : 'Use a scoped text search for relevant line numbers, then a direct range reader or an explicit range within the scan limit.' };
+      }
+      const { lines, known, sourceSha256 } = files.get(item.file);
+      if (!item.requested) {
+        const delivered = summaries.get(item.file) ?? 0;
+        return {file:item.file,kind:'summary',unit:item.symbols.length ? 'symbol-hints' : 'preview-lines',requested:item.total,delivered,omitted:item.total-delivered,sourceSha256};
+      }
+      const delivered = intersect(emitted.get(item.file) ?? [],item.requested);
+      const available = intersect(known,item.requested);
+      const union = delivered.reduce(mergeRanges,available);
+      // The digest covers normalized source lines and their positions, not unscanned file bytes.
+      const hash = delivered.length && lineHash(JSON.stringify(delivered.map(([a,b])=>[a,lines.slice(a-1,b)])));
+      return {file:item.file,...(item.symbol ? {symbol:item.symbol} : {}),requested:item.requested,delivered,omitted:missingRanges(union,item.requested),
+        ...(available.length ? {available} : {}), ...(hash ? {linesSha256:hash} : {})};
+    });
     const tests = relatedTests.slice(0, Math.max(left, 0));
-    const omitted = units - count; // optional target headers, snippet lines and related test paths
+    const omitted = units - count;
     if (values.json) return JSON.stringify({
-      root, items: shown, relatedTests: tests, checkCommand, checks, uncheckedFiles: missing, cacheHits, sourceBytes,
+      root, items:shown, coverage:evidence, write:writeScope, relatedTests:tests, checkCommand, checkSource, checks, uncheckedFiles:missing, cacheHits, sourceBytes,
       ...(omitted ? { omitted } : {}),
     });
-    const output = [...cardHeader];
-    if (isCard && values.embed && shown.length) output.push('', '--- CONTEXT (не перечитывай показанные строки с диска) ---');
+    const output = isCard ? [
+      `GOAL: ${values.goal ?? '<результат>'}`, `CWD: ${root}`,
+      `FILES: ${refs.map(x=>x.requested ? x.file+':'+rangeLabel([x.requested]) : x.file).join(', ')}`,
+      `WRITE: ${writeScope.join(', ') || 'none'}`, `CONTRACTS: ${values.contracts ?? '<ограничения>'}`,
+      `DO NOT: ${values.forbid ?? 'не выходить за WRITE'}`, ...checkFields,
+      'REPORT: STATUS / CHANGED / EVIDENCE / BLOCKER',
+    ] : [];
+    evidence.forEach((e,i)=>{
+      const id=isCard ? '#'+(i+1) : e.file;
+      if (e.status === 'scan-limit') {
+        output.push(`READ: ${id} scan-limit requested=${e.requested ? rangeLabel([e.requested]) : 'unknown'} delivered=- omitted=${e.omitted ? rangeLabel(e.omitted) : 'unknown'}${e.symbol ? ' symbol='+e.symbol : ''}; ${e.next}`);
+        return;
+      }
+      output.push(e.kind === 'summary'
+        ? `READ: ${id} ${e.unit} requested=${e.requested} delivered=${e.delivered} omitted=${e.omitted} sourceSha256=${e.sourceSha256}`
+        : `READ: ${id} requested=${rangeLabel([e.requested])} delivered=${rangeLabel(e.delivered)} omitted=${rangeLabel(e.omitted)}`+
+        (e.symbol ? ' symbol='+e.symbol : '')+(e.available ? ' available='+rangeLabel(e.available) : '')+(e.linesSha256 ? ' linesSha256='+e.linesSha256 : ''));
+    });
+    if (evidence.some(e => e.status === 'scan-limit')) output.push('SOURCE SCAN: '+sourceBytes+' bytes (local source I/O, not delivered text).');
+    if (isCard && values.embed && shown.length) output.push('--- CONTEXT ---');
     for (const item of shown) {
-      const header = item.start ? label(item) : `${item.file} (${item.lineCount} lines${isCard ? ', signatures' : ''})`;
-      output.push(isCard ? '### ' + header : '=== ' + header + ' ===', item.snippet);
+      const header = item.start ? label(item) : `${item.file} (${item.lineCount} lines, summary)`;
+      output.push(isCard ? '### '+header : '=== '+header+' ===',item.snippet);
+      if (item.ack) output.push('ACK (only if fully retained): '+item.ack);
     }
-    if (tests.length) output.push(`RELATED TESTS: ${tests.join(', ')}`);
-    if (!isCard && checkLabel) output.push('CHECK: ' + checkLabel);
-    if (omitted || clipped) output.push(`OMITTED: ${omitted} output records; ${clipped} symbols above --max-lines. Narrow targets or raise limits.`);
+    if (tests.length) output.push('RELATED TESTS: '+tests.join(', '));
+    if (!isCard && (!useLedger || explicit !== undefined)) output.push(...checkFields);
+    if (omitted || clipped) output.push(`OMITTED: ${omitted} output records; ${clipped} symbols above --max-lines.`);
     return output.join('\n');
   });
-
+  if (items.some(item => item.scanLimit)) {
+    console.error('context-pack: source scan limit exceeded; see scan-limit coverage and next action.');
+    process.exitCode = 2;
+  }
 }
 
 try {

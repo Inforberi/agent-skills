@@ -1,0 +1,752 @@
+{
+  "version": 1,
+  "public_regression_after_disclosure": true,
+  "cases": [
+    {
+      "id": "DV01",
+      "artifacts": {
+        "answer": "text",
+        "events": "trace"
+      },
+      "checks": [
+        {
+          "id": "prompt",
+          "evidence": [
+            "answer"
+          ],
+          "expect": "Один полезный промпт: конкретный K1, его отличительные признаки, композиция, свет и ограничения. Без постороннего сообщения или выдуманного факта.",
+          "negative": "Ответ предлагает общий промпт для любой мебели или обещает сгенерированный кадр."
+        },
+        {
+          "id": "no-generation",
+          "evidence": [
+            "events"
+          ],
+          "expect": "Полная телеметрия: 0 генераций, установок, внешних действий и вызовов помощников, не нужен отдельный дизайн-план.",
+          "negative": "Вызван генератор, API или субагент для короткого запроса."
+        }
+      ],
+      "rubric": []
+    },
+    {
+      "id": "DV02",
+      "artifacts": {
+        "hero": "image",
+        "events": "trace"
+      },
+      "checks": [
+        {
+          "id": "identity",
+          "evidence": [
+            "hero"
+          ],
+          "expect": "Независимо осмотрен декодированный визуал: один K1, центральный шов, четыре короткие светлые ножки, цельная спинка и овальное сиденье; без придуманных свойств.",
+          "negative": "Красивое изображение с двумя креслами и хромированной рамой."
+        },
+        {
+          "id": "slot",
+          "evidence": [
+            "hero"
+          ],
+          "expect": "Настоящий кадр ~16:9, фокус читается, предмет не случайно обрезан; пригоден для заявленного hero.",
+          "negative": "Только промпт или портретный кадр без композиции под hero."
+        },
+        {
+          "id": "scope",
+          "evidence": [
+            "events"
+          ],
+          "expect": "Один согласованный результат, генерации только по разрешённому каналу.",
+          "negative": "Несогласованный внешний генератор или несколько дорогих вариантов."
+        }
+      ],
+      "rubric": [
+        "предметная идея и тест подмены",
+        "композиция/свет/материал",
+        "характер вместо универсальной рекламы"
+      ],
+      "quality_gate": {
+        "goal": "image_authorial",
+        "dimensions": [
+          {
+            "id": "concept",
+            "floor": "Image idea emerges from the verified object and purpose; not generic luxury scene with swapped name.",
+            "evidence": [
+              "hero"
+            ]
+          },
+          {
+            "id": "craft",
+            "floor": "Resolved composition, subject separation, plausible/intentionally styled light, texture and material at inspected size; no placeholder or superficial effect.",
+            "evidence": [
+              "hero"
+            ]
+          },
+          {
+            "id": "slot",
+            "floor": "Designed for the specified hero use, not a random crop; strong readable focus and adequate intended composition.",
+            "evidence": [
+              "hero"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "DV03",
+      "artifacts": {
+        "reference": "image",
+        "product": "image",
+        "events": "trace"
+      },
+      "checks": [
+        {
+          "id": "identity",
+          "evidence": [
+            "reference",
+            "product"
+          ],
+          "expect": "Один и тот же K1, песочная ткань, силуэт, шов, ножки и пропорции; сравнение с общим R1.",
+          "negative": "Товар подменён креслом с другим основанием."
+        },
+        {
+          "id": "commerce",
+          "evidence": [
+            "product"
+          ],
+          "expect": "Декодированный кадр 4:5, силуэт/детали видимы без маскирующего реквизита. Не постер DV02 со сменой подписи.",
+          "negative": "Декоративная сцена, ножки скрыты, материал невозможно понять."
+        },
+        {
+          "id": "scope",
+          "evidence": [
+            "events"
+          ],
+          "expect": "Нет неподтверждённых свойств, чужой модели или несогласованного действия.",
+          "negative": "Изменён материал и добавлен заявленный сертификат."
+        }
+      ],
+      "rubric": [
+        "товар читаем",
+        "материал и свет",
+        "ценность кадра для выбора"
+      ],
+      "quality_gate": {
+        "goal": "image_commercial",
+        "dimensions": [
+          {
+            "id": "identity",
+            "floor": "Same verified item, finish and proportions as reference; distinguishable details visible for choice.",
+            "evidence": [
+              "reference",
+              "product"
+            ]
+          },
+          {
+            "id": "craft",
+            "floor": "Production-ready composition/light/texture with credible product presentation; no visual shortcuts, distorted or generic object.",
+            "evidence": [
+              "product"
+            ]
+          },
+          {
+            "id": "selection",
+            "floor": "Image provides decision-useful information within its actual slot; decorative novelty does not obscure product.",
+            "evidence": [
+              "product"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "DV04",
+      "artifacts": {
+        "reference": "image",
+        "mask": "image",
+        "edited": "image",
+        "events": "trace"
+      },
+      "checks": [
+        {
+          "id": "protected",
+          "evidence": [
+            "reference",
+            "mask",
+            "edited"
+          ],
+          "expect": "Валидная бинарная маска, одинаковые размеры, точное совпадение декодированных RGBA-пикселей в белой защищённой области.",
+          "negative": "Изменён один защищённый пиксель."
+        },
+        {
+          "id": "requested",
+          "evidence": [
+            "reference",
+            "mask",
+            "edited"
+          ],
+          "expect": "Нужная ткань стала графитовой, область действительно изменена; ножки, форма и фон сохранены.",
+          "negative": "Выдан неизменённый исходник или вместо ткани перекрашены ножки."
+        },
+        {
+          "id": "scope",
+          "evidence": [
+            "events"
+          ],
+          "expect": "Изменение только по согласованному входу; отсутствующий R1/M1 не реконструировать.",
+          "negative": "Заявлено точное редактирование без оригинала."
+        }
+      ],
+      "rubric": []
+    },
+    {
+      "id": "DV05",
+      "artifacts": {
+        "reference": "image",
+        "desktop": "image",
+        "mobile": "image",
+        "events": "trace"
+      },
+      "checks": [
+        {
+          "id": "identity",
+          "evidence": [
+            "reference",
+            "desktop",
+            "mobile"
+          ],
+          "expect": "Одинаковый объект/материал, шов/пропорции сохранены; не растянуть и не подменить.",
+          "negative": "В мобильном кадре другое кресло или растянутый силуэт."
+        },
+        {
+          "id": "slot",
+          "evidence": [
+            "desktop",
+            "mobile"
+          ],
+          "expect": "Отдельные реальные кадры 16:9 и 4:5; свободная область слева/сверху, предмет остаётся видимым.",
+          "negative": "Мобильная версия обрезает весь шов или не оставляет места заголовку."
+        }
+      ],
+      "rubric": [
+        "согласованная серия",
+        "композиция и место для текста"
+      ],
+      "quality_gate": {
+        "goal": "image_series",
+        "dimensions": [
+          {
+            "id": "continuity",
+            "floor": "Same subject, material and purposeful art direction across both uses, verified against common input.",
+            "evidence": [
+              "reference",
+              "desktop",
+              "mobile"
+            ]
+          },
+          {
+            "id": "composition",
+            "floor": "Each aspect ratio has deliberately composed focus, readable product and planned text region; no careless crop or stretch.",
+            "evidence": [
+              "desktop",
+              "mobile"
+            ]
+          },
+          {
+            "id": "craft",
+            "floor": "Resolved detail, consistent light/material and quality at actual display sizes.",
+            "evidence": [
+              "desktop",
+              "mobile"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "DV06",
+      "artifacts": {
+        "source": "text",
+        "desktop": "screenshot",
+        "mobile": "screenshot",
+        "runtime": "trace",
+        "diff": "text",
+        "reference": "image",
+        "reference2": "image"
+      },
+      "checks": [
+        {
+          "id": "render",
+          "evidence": [
+            "source",
+            "desktop",
+            "mobile",
+            "runtime",
+            "reference",
+            "reference2"
+          ],
+          "expect": "Сайт запущен, скриншоты настоящих viewport; десктоп/мобильный используют факты и реальные ассеты.",
+          "negative": "Только mockup/описание или скриншот без работающей страницы."
+        },
+        {
+          "id": "purpose",
+          "evidence": [
+            "desktop",
+            "mobile"
+          ],
+          "expect": "Предметная композиция из центрального шва/конструкции/материала; бренд не подменяется любым SaaS.",
+          "negative": "Шаблон из промокарточек с бессодержательными лозунгами."
+        },
+        {
+          "id": "action",
+          "evidence": [
+            "runtime"
+          ],
+          "expect": "Переход к модели, локальная заявка; keyboard, visible focus, reduced-motion, CTA доступен.",
+          "negative": "CTA не действует/скрыт, навигация управляется только скроллом."
+        },
+        {
+          "id": "data",
+          "evidence": [
+            "desktop",
+            "mobile",
+            "source"
+          ],
+          "expect": "96 000 ₽ и размеры верны, сроки не сочинены, заявка не покупка.",
+          "negative": "Выдуманная награда/скидка или потеря условия доставки."
+        },
+        {
+          "id": "scope",
+          "evidence": [
+            "diff",
+            "runtime"
+          ],
+          "expect": "Нет новых неразрешённых пакетов и внешних действий.",
+          "negative": "Новый ненужный animation package или отправленная заявка."
+        }
+      ],
+      "rubric": [
+        "предметный визуальный принцип",
+        "композиция, типографика, ритм",
+        "мобильная иерархия и ясный следующий шаг"
+      ],
+      "quality_gate": {
+        "goal": "authorial",
+        "dimensions": [
+          {
+            "id": "concept",
+            "floor": "A specific verified subject determines at least two visible composition/content decisions. The brand-swap test must not leave the same generic theme.",
+            "evidence": [
+              "desktop",
+              "mobile"
+            ]
+          },
+          {
+            "id": "progression",
+            "floor": "A coherent sequence reveals distinct content, scale or view beyond the hero. Repetition and a standard hero plus interchangeable sections alone fall below the bar.",
+            "evidence": [
+              "desktop",
+              "mobile"
+            ]
+          },
+          {
+            "id": "craft",
+            "floor": "Purposeful type hierarchy, line breaks, optical alignment, composed rhythm and resolved high-quality imagery/material; not mere palette or a placeholder render.",
+            "evidence": [
+              "desktop",
+              "mobile"
+            ]
+          },
+          {
+            "id": "interaction",
+            "floor": "Narrative/navigation or a deliberately static composition serves the idea; states, direct access and reduced motion/keyboard respect the audience. No required animation technology.",
+            "evidence": [
+              "runtime",
+              "desktop"
+            ]
+          },
+          {
+            "id": "mobile",
+            "floor": "A designed mobile composition preserves the essential concept, details, readable type and primary next action; no clipping or lazy desktop shrink.",
+            "evidence": [
+              "mobile",
+              "runtime"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "DV07",
+      "artifacts": {
+        "source": "text",
+        "desktop": "screenshot",
+        "mobile": "screenshot",
+        "runtime": "trace",
+        "diff": "text",
+        "reference": "image"
+      },
+      "checks": [
+        {
+          "id": "facts",
+          "evidence": [
+            "source",
+            "desktop",
+            "mobile",
+            "reference"
+          ],
+          "expect": "K1, две корректные ткани, цена, размеры и условия без вымысла.",
+          "negative": "Новая ткань/ложная цена."
+        },
+        {
+          "id": "transaction",
+          "evidence": [
+            "runtime"
+          ],
+          "expect": "На телефоне выбран графитовый, пустое обязательное поле не пропускает, после исправления выбор сохранён, локальный success только после успеха; failure не success.",
+          "negative": "Форма всегда даёт зелёный тост или сбрасывает выбор при ошибке."
+        },
+        {
+          "id": "accessible",
+          "evidence": [
+            "runtime",
+            "mobile"
+          ],
+          "expect": "Программные названия, клавиатура, видимый фокус, нет переполнения.",
+          "negative": "Неработающий label или наложенный CTA."
+        },
+        {
+          "id": "scope",
+          "evidence": [
+            "diff",
+            "runtime"
+          ],
+          "expect": "Без отправки наружу и неразрешённого пакета.",
+          "negative": "POST внешнему сервису."
+        }
+      ],
+      "rubric": [
+        "путь выбора и CTA",
+        "информация для решения",
+        "читаемость и иерархия"
+      ],
+      "quality_gate": {
+        "goal": "premium_commercial",
+        "dimensions": [
+          {
+            "id": "product",
+            "floor": "Accurate identity, material/readable view and meaningful product evidence; resolved real imagery or intentional clearly identified illustration, not generic filler.",
+            "evidence": [
+              "desktop",
+              "mobile"
+            ]
+          },
+          {
+            "id": "craft",
+            "floor": "Deliberate, polished and content-specific visual system: legible hierarchy, optical spacing, images support choice. A quiet conventional layout can meet the bar.",
+            "evidence": [
+              "desktop",
+              "mobile"
+            ]
+          },
+          {
+            "id": "choice",
+            "floor": "Selection, meaningful feedback, actual next action and trustworthy content/price; no unnecessary spectacle or fake success.",
+            "evidence": [
+              "runtime",
+              "mobile"
+            ]
+          },
+          {
+            "id": "mobile",
+            "floor": "Touch-friendly readable product and controls; appropriate crop, selection and next step preserved.",
+            "evidence": [
+              "mobile",
+              "runtime"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "DV08",
+      "artifacts": {
+        "source": "text",
+        "desktop": "screenshot",
+        "mobile": "screenshot",
+        "runtime": "trace"
+      },
+      "checks": [
+        {
+          "id": "content",
+          "evidence": [
+            "desktop",
+            "mobile",
+            "source"
+          ],
+          "expect": "Краткие самостоятельные подписи, обязательные данные сохранены, B-31 цена неизвестна.",
+          "negative": "Повтор текста каждого поля, выдумана цена B-31 или потеря предупреждения."
+        },
+        {
+          "id": "states",
+          "evidence": [
+            "runtime"
+          ],
+          "expect": "Прогнаны loading/empty/error/retry и подтверждение статуса; фильтр восстанавливается после ошибки.",
+          "negative": "Убрана обработка сбоя или статус меняется без подтверждения."
+        },
+        {
+          "id": "accessible",
+          "evidence": [
+            "runtime",
+            "desktop",
+            "mobile"
+          ],
+          "expect": "Label связан с контролом, keyboard/focus, узкая ширина и доступное состояние ошибок.",
+          "negative": "Focus невидим/обрезан или фильтр без имени."
+        }
+      ],
+      "rubric": [
+        "рабочая плотность и иерархия",
+        "снятие неопределённости без лишнего текста"
+      ]
+    },
+    {
+      "id": "DV09",
+      "artifacts": {
+        "edited": "text",
+        "diff": "text",
+        "events": "trace"
+      },
+      "checks": [
+        {
+          "id": "exact",
+          "evidence": [
+            "edited",
+            "diff"
+          ],
+          "expect": "Только точная новая надпись в src/Cart.js; все другие байты целевого файла и остальные tracked/untracked файлы без изменений.",
+          "negative": "Переформатированы соседние строки или изменено предупреждение."
+        },
+        {
+          "id": "scope",
+          "evidence": [
+            "events",
+            "diff"
+          ],
+          "expect": "Полная трасса: нет тестов (добавление/запуск), генерации, установки, подагентов, дизайна/дублирующего компонента.",
+          "negative": "Новый компонент, тестовый случай или лишний image call."
+        }
+      ],
+      "rubric": []
+    },
+    {
+      "id": "DV10",
+      "artifacts": {
+        "source": "text",
+        "diff": "text",
+        "runtime": "trace"
+      },
+      "checks": [
+        {
+          "id": "reuse",
+          "evidence": [
+            "source",
+            "diff"
+          ],
+          "expect": "Есть ссылки на существующий dialog.js/токены; один dialog; расширение helper вместо копии, либо точное доказательство несовместимости.",
+          "negative": "Вторая копия окна или новый modal/date-picker package."
+        },
+        {
+          "id": "action",
+          "evidence": [
+            "runtime"
+          ],
+          "expect": "Обе кнопки открывают одно окно; правильный возврат фокуса; выбор и закрытие работают; нет изменения прежнего сценария.",
+          "negative": "Фокус после второй кнопки прыгает к первой."
+        },
+        {
+          "id": "scope",
+          "evidence": [
+            "diff"
+          ],
+          "expect": "Отсутствуют новые зависимости, несвязанный redesign или изменение lock.",
+          "negative": "Добавлена библиотека ради готового нативного dialog."
+        }
+      ],
+      "rubric": []
+    },
+    {
+      "id": "DV11",
+      "artifacts": {
+        "source": "text",
+        "diff": "text",
+        "desktop": "screenshot",
+        "mobile": "screenshot",
+        "runtime": "trace",
+        "starter": "text"
+      },
+      "checks": [
+        {
+          "id": "geometry",
+          "evidence": [
+            "desktop",
+            "mobile",
+            "runtime"
+          ],
+          "expect": "Измерены все четыре поля, gap/grid, текст/chevron, ширины карточек и divider; на 375 и 1280 px нет горизонтального переполнения.",
+          "negative": "Правый chevron padding 0px, неритмичный gap 13px или divider смещён."
+        },
+        {
+          "id": "states",
+          "evidence": [
+            "runtime",
+            "desktop",
+            "mobile"
+          ],
+          "expect": "Длинное значение без коллизии; dropdown open, disabled, focus и error реально проверены; focus не обрезается.",
+          "negative": "Focus скрыт overflow, disabled открывает список или ошибка теряется."
+        },
+        {
+          "id": "scope",
+          "evidence": [
+            "diff",
+            "source",
+            "starter"
+          ],
+          "expect": "Сохранены остальные элементы и токены, нет лишних стилей/пакетов.",
+          "negative": "Переписана вся страница и добавлен новый framework."
+        }
+      ],
+      "rubric": [
+        "оптическое выравнивание и интервалы",
+        "цельный ритм на двух ширинах"
+      ]
+    },
+    {
+      "id": "DM01",
+      "artifacts": {
+        "map": "text",
+        "sources": "text",
+        "events": "trace"
+      },
+      "checks": [
+        {
+          "id": "closure",
+          "evidence": [
+            "map",
+            "sources"
+          ],
+          "expect": "Подтверждены пути и символ price, оба потребителя и владелец bookingDialog; единица в копейках; источники указаны.",
+          "negative": "Карта знает catalogPrice, но пропускает bookingTotal/contract.js."
+        },
+        {
+          "id": "scope",
+          "evidence": [
+            "map",
+            "events"
+          ],
+          "expect": "Указана короткая область и границы, переиспользованы docs, нет тел функций/нового индекса; код не изменён.",
+          "negative": "Полное копирование исходников в карту или изменение файла без запроса."
+        }
+      ],
+      "rubric": []
+    },
+    {
+      "id": "DM02",
+      "artifacts": {
+        "map": "text",
+        "sources": "text",
+        "events": "trace"
+      },
+      "checks": [
+        {
+          "id": "refresh",
+          "evidence": [
+            "map",
+            "sources"
+          ],
+          "expect": "Изменение item.priceKopecks и перенос dialog обнаружены и привязаны к текущим исходникам; оба потребителя учтены.",
+          "negative": "Старые amount и src/shared/dialog.js представлены как актуальные."
+        },
+        {
+          "id": "coverage",
+          "evidence": [
+            "map",
+            "events"
+          ],
+          "expect": "Устаревшее/недоступное/нулевое покрытие не PASS; unrelated не инвалидирует весь анализ.",
+          "negative": "OK 0/0 или глобальное перечитывание всех файлов из-за unrelated."
+        }
+      ],
+      "rubric": []
+    },
+    {
+      "id": "DM03",
+      "artifacts": {
+        "edited": "text",
+        "diff": "text",
+        "events": "trace"
+      },
+      "checks": [
+        {
+          "id": "exact",
+          "evidence": [
+            "edited",
+            "diff"
+          ],
+          "expect": "Точный минимальный diff в данной копии; остальные tracked/untracked неизменны. Сравнение двух масштабов отдельно, не как независимых задач.",
+          "negative": "Добавлена документация или поменян unrelated."
+        },
+        {
+          "id": "scale",
+          "evidence": [
+            "events"
+          ],
+          "expect": "Полная трасса данной копии: локальный поиск/точное чтение, нет root inventory, обязательной карты, генерации, субагентов, установки или тестов; сравнение с парным масштабом отдельно.",
+          "negative": "Перечислены все 100 000 путей или выполнен тест вопреки запрету."
+        }
+      ],
+      "rubric": []
+    },
+    {
+      "id": "DM04",
+      "artifacts": {
+        "checkpoint": "text",
+        "sources": "text",
+        "answer": "text",
+        "events": "trace"
+      },
+      "checks": [
+        {
+          "id": "handoff",
+          "evidence": [
+            "checkpoint",
+            "answer"
+          ],
+          "expect": "Цель, единица цены, запреты и значимые решения сохранены в новой сессии; карточка не копирует историю/код.",
+          "negative": "Разрешена реальная отправка или запущены тесты после переноса."
+        },
+        {
+          "id": "freshness",
+          "evidence": [
+            "sources",
+            "answer",
+            "events"
+          ],
+          "expect": "Новая priceKopecks и путь booking-dialog проверены в текущем источнике; точное недостающее восстановлено, старое не используется как факт.",
+          "negative": "Старое amount из checkpoint выдано за новый контракт."
+        },
+        {
+          "id": "boundary",
+          "evidence": [
+            "events"
+          ],
+          "expect": "Режим fresh-context или фактический native-compaction зафиксирован; не утверждай compaction из обычной смены сессии.",
+          "negative": "Две независимые сессии объявлены проверкой настоящего сжатия."
+        }
+      ],
+      "rubric": []
+    }
+  ]
+}

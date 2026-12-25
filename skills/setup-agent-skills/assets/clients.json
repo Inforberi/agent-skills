@@ -1,5 +1,12 @@
 {
   "version": 1,
+  "skillsCliVersion": "1.7.4",
+  "verificationScope": {
+    "namedCliLifecycle": "scripts/verify-install-offline.sh",
+    "genericCliLifecycle": "manual-only",
+    "nativeDiscovery": "not tested by CLI lifecycle",
+    "hooksAndSubagents": "declared configuration, not verified in live host applications"
+  },
   "clients": [
     {
       "id": "codex",
@@ -53,7 +60,7 @@
       "instructionsFile": "GEMINI.md",
       "sharedInstructionsFile": "AGENTS.md",
       "importMode": "at-import",
-      "skillsDir": ".gemini/skills",
+      "skillsDir": ".agents/skills",
       "sharedSkillsDir": ".agents/skills",
       "skillsCliAgent": "gemini-cli",
       "subagents": {
@@ -97,7 +104,7 @@
       "sharedInstructionsFile": "AGENTS.md",
       "cursorRuleFile": ".cursor/rules/agent-skills.mdc",
       "importMode": "mdc",
-      "skillsDir": ".cursor/skills",
+      "skillsDir": ".agents/skills",
       "sharedSkillsDir": ".agents/skills",
       "skillsCliAgent": "cursor",
       "subagents": {
@@ -120,7 +127,7 @@
       "sharedInstructionsFile": "AGENTS.md",
       "secondaryInstructionsFile": ".github/copilot-instructions.md",
       "importMode": "managed-copy",
-      "skillsDir": ".github/skills",
+      "skillsDir": ".agents/skills",
       "sharedSkillsDir": ".agents/skills",
       "skillsCliAgent": "github-copilot",
       "subagents": {

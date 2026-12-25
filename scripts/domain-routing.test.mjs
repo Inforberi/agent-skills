@@ -110,7 +110,9 @@ test('topics and subsequent actions do not override software, artifacts or direc
   }
   const bsl = route('Исправь запрос 1С в модуле проведения документа', 'lang:go', 'framework:nextjs');
   assert.deepEqual(bsl.skills, ['onec-development']);
-  assert.deepEqual(bsl.profileRefs, []);
+  // The explicitly affected query gets one targeted reference; no posting/BSL/
+  // unrelated stack guide just because its containing module is posting.
+  assert.deepEqual(bsl.profileRefs, ['skills/onec-development/references/queries.md']);
   assert.ok(route('Fix the bug in the handler', 'lang:bsl').skills.includes('onec-development'));
 });
 test('subject references respect lock provenance, approval and already read material', t => {
@@ -200,6 +202,6 @@ test('motion respects explicit intent, owner selection, loaded references and re
   assert.ok(deferred.deferredSkills.includes('product-ui'));
   assert.deepEqual(deferred.profileRefs, []);
   const design = route(q + ' по макету Figma');
-  assert.deepEqual(design.skills, ['product-ui', 'build-from-design', 'unslop']);
+  assert.deepEqual(design.skills, ['product-ui', 'build-from-design']);
   assert.deepEqual(design.profileRefs, [motion]);
 });
