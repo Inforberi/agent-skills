@@ -64,7 +64,33 @@
         "предметная идея и тест подмены",
         "композиция/свет/материал",
         "характер вместо универсальной рекламы"
-      ]
+      ],
+      "quality_gate": {
+        "goal": "image_authorial",
+        "dimensions": [
+          {
+            "id": "concept",
+            "floor": "Image idea emerges from the verified object and purpose; not generic luxury scene with swapped name.",
+            "evidence": [
+              "hero"
+            ]
+          },
+          {
+            "id": "craft",
+            "floor": "Resolved composition, subject separation, plausible/intentionally styled light, texture and material at inspected size; no placeholder or superficial effect.",
+            "evidence": [
+              "hero"
+            ]
+          },
+          {
+            "id": "slot",
+            "floor": "Designed for the specified hero use, not a random crop; strong readable focus and adequate intended composition.",
+            "evidence": [
+              "hero"
+            ]
+          }
+        ]
+      }
     },
     {
       "id": "DV03",
@@ -104,7 +130,34 @@
         "товар читаем",
         "материал и свет",
         "ценность кадра для выбора"
-      ]
+      ],
+      "quality_gate": {
+        "goal": "image_commercial",
+        "dimensions": [
+          {
+            "id": "identity",
+            "floor": "Same verified item, finish and proportions as reference; distinguishable details visible for choice.",
+            "evidence": [
+              "reference",
+              "product"
+            ]
+          },
+          {
+            "id": "craft",
+            "floor": "Production-ready composition/light/texture with credible product presentation; no visual shortcuts, distorted or generic object.",
+            "evidence": [
+              "product"
+            ]
+          },
+          {
+            "id": "selection",
+            "floor": "Image provides decision-useful information within its actual slot; decorative novelty does not obscure product.",
+            "evidence": [
+              "product"
+            ]
+          }
+        ]
+      }
     },
     {
       "id": "DV04",
@@ -178,7 +231,37 @@
       "rubric": [
         "согласованная серия",
         "композиция и место для текста"
-      ]
+      ],
+      "quality_gate": {
+        "goal": "image_series",
+        "dimensions": [
+          {
+            "id": "continuity",
+            "floor": "Same subject, material and purposeful art direction across both uses, verified against common input.",
+            "evidence": [
+              "reference",
+              "desktop",
+              "mobile"
+            ]
+          },
+          {
+            "id": "composition",
+            "floor": "Each aspect ratio has deliberately composed focus, readable product and planned text region; no careless crop or stretch.",
+            "evidence": [
+              "desktop",
+              "mobile"
+            ]
+          },
+          {
+            "id": "craft",
+            "floor": "Resolved detail, consistent light/material and quality at actual display sizes.",
+            "evidence": [
+              "desktop",
+              "mobile"
+            ]
+          }
+        ]
+      }
     },
     {
       "id": "DV06",
@@ -246,7 +329,52 @@
         "предметный визуальный принцип",
         "композиция, типографика, ритм",
         "мобильная иерархия и ясный следующий шаг"
-      ]
+      ],
+      "quality_gate": {
+        "goal": "authorial",
+        "dimensions": [
+          {
+            "id": "concept",
+            "floor": "A specific verified subject determines at least two visible composition/content decisions. The brand-swap test must not leave the same generic theme.",
+            "evidence": [
+              "desktop",
+              "mobile"
+            ]
+          },
+          {
+            "id": "progression",
+            "floor": "A coherent sequence reveals distinct content, scale or view beyond the hero. Repetition and a standard hero plus interchangeable sections alone fall below the bar.",
+            "evidence": [
+              "desktop",
+              "mobile"
+            ]
+          },
+          {
+            "id": "craft",
+            "floor": "Purposeful type hierarchy, line breaks, optical alignment, composed rhythm and resolved high-quality imagery/material; not mere palette or a placeholder render.",
+            "evidence": [
+              "desktop",
+              "mobile"
+            ]
+          },
+          {
+            "id": "interaction",
+            "floor": "Narrative/navigation or a deliberately static composition serves the idea; states, direct access and reduced motion/keyboard respect the audience. No required animation technology.",
+            "evidence": [
+              "runtime",
+              "desktop"
+            ]
+          },
+          {
+            "id": "mobile",
+            "floor": "A designed mobile composition preserves the essential concept, details, readable type and primary next action; no clipping or lazy desktop shrink.",
+            "evidence": [
+              "mobile",
+              "runtime"
+            ]
+          }
+        ]
+      }
     },
     {
       "id": "DV07",
@@ -301,7 +429,44 @@
         "путь выбора и CTA",
         "информация для решения",
         "читаемость и иерархия"
-      ]
+      ],
+      "quality_gate": {
+        "goal": "premium_commercial",
+        "dimensions": [
+          {
+            "id": "product",
+            "floor": "Accurate identity, material/readable view and meaningful product evidence; resolved real imagery or intentional clearly identified illustration, not generic filler.",
+            "evidence": [
+              "desktop",
+              "mobile"
+            ]
+          },
+          {
+            "id": "craft",
+            "floor": "Deliberate, polished and content-specific visual system: legible hierarchy, optical spacing, images support choice. A quiet conventional layout can meet the bar.",
+            "evidence": [
+              "desktop",
+              "mobile"
+            ]
+          },
+          {
+            "id": "choice",
+            "floor": "Selection, meaningful feedback, actual next action and trustworthy content/price; no unnecessary spectacle or fake success.",
+            "evidence": [
+              "runtime",
+              "mobile"
+            ]
+          },
+          {
+            "id": "mobile",
+            "floor": "Touch-friendly readable product and controls; appropriate crop, selection and next step preserved.",
+            "evidence": [
+              "mobile",
+              "runtime"
+            ]
+          }
+        ]
+      }
     },
     {
       "id": "DV08",
