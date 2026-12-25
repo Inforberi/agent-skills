@@ -11,6 +11,7 @@ const lines = [
   '',
   '- Код: найди символ и проверки. [Ревью](skills/code-review/SKILL.md), [1С](skills/onec-development/SKILL.md), [интерфейс](skills/product-ui/SKILL.md), [API](skills/setup-agent-skills/references/api-evidence.md).',
   '- [Изображение или промпт](skills/visual-assets/SKILL.md), [3D](skills/geometry-3d/SKILL.md), [таблица или документ](skills/document-data/SKILL.md).',
+  '- [Арт-дирекция сайта](skills/design-from-brief/SKILL.md), [интервью по развилкам](skills/grilling/SKILL.md).',
   '- [Проверка фактов](skills/research-evidence/SKILL.md), [составная задача](skills/solve-task/SKILL.md), [текст и редактура](skills/professional-writing/SKILL.md); [оригинальность](skills/creative-originality/SKILL.md) по запросу.',
   '',
   'При новой предпосылке или смене цели проверь нужную зависимость и добавь только недостающее. Незнакомая тема: не подставляй соседний профиль. Нет доступа: используй переданные данные.',

@@ -82,6 +82,11 @@ for topic in ("bsl", "queries", "posting", "architecture", "checks"):
 SCENARIOS["api-evidence"] = (1400, [*DELIVER, "skills/setup-agent-skills/references/api-evidence.md"])
 SCENARIOS["api-source-index"] = (1800, [*DELIVER, "skills/setup-agent-skills/references/api-evidence.md", "skills/setup-agent-skills/references/source-index.md"])
 SCENARIOS["ui-copy"] = (1250, [CORE, "skills/product-ui/SKILL.md", UI + "ui-copy.md"])
+# Load these only for a matching visual task; preserve the pre-existing working-set limits.
+SCENARIOS["ui-geometry"] = (1250, [CORE, "skills/product-ui/SKILL.md", UI + "visual-geometry.md"])
+SCENARIOS["image-direction"] = (1350, [CORE, "skills/visual-assets/SKILL.md", "skills/visual-assets/references/image-direction.md"])
+SCENARIOS["art-direction"] = (1150, [CORE, "skills/design-from-brief/SKILL.md", "skills/design-from-brief/references/art-direction.md"])
+
 # Motion is a lazy reference, only for UI tasks that change motion/feedback.
 SCENARIOS["ui-motion"] = (1250, [CORE, "skills/product-ui/SKILL.md", UI + "motion.md"])
 SCENARIOS["professional-writing"] = (750, [CORE, "skills/professional-writing/SKILL.md"])

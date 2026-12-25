@@ -90,3 +90,121 @@ test('optional originality is capped after the primary group, does not reread or
   writeFileSync(path, JSON.stringify(lock));
   assert.deepEqual(route(q).skills, ['professional-writing']);
 });
+
+test('product shots are image deliverables; a prompt is not a request to render', t => {
+  const { route } = project(t);
+  for (const q of [
+    'Сгенерируй коммерческий кадр товара', 'Generate a product shot',
+    'Создай рекламный кадр для каталога', 'Generate an advertising shot of the product',
+    'Сгенерируй коммерческий кадр товара для hero сайта', 'Create an image of a hero section for a website',
+  ]) {
+    const d = route(q, 'framework:nextjs');
+    assert.equal(d.intent, 'image', q);
+    assert.deepEqual(d.skills, ['visual-assets'], q);
+    assert.deepEqual(d.integrations, ['imagegen'], q);
+    assert.equal(d.useProjectContext, false, q);
+  }
+  for (const q of ['Составь промпт для коммерческого кадра товара', 'Write a prompt for an advertising shot of the product']) {
+    const d = route(q);
+    assert.equal(d.intent, 'image', q);
+    assert.deepEqual(d.skills, ['visual-assets'], q);
+    assert.equal(d.advisoryOnly, true, q);
+    assert.deepEqual(d.integrations, [], q);
+  }
+  const unusual = route('Сделай необычный кадр для карточки товара');
+  assert.deepEqual(unusual.skills, ['visual-assets', overlay]);
+});
+
+test('hero is a web surface only in an explicit operation, not a branch or a video frame', t => {
+  const { route } = project(t);
+  for (const q of ['Сделай авторский hero сайта для мебельной коллекции', 'Реализуй hero-секцию',
+    'Implement a hero section', 'Create a hero section with a generated product shot']) {
+    const d = route(q);
+    assert.equal(d.intent, 'code', q);
+    assert.deepEqual(d.skills, ['product-ui'], q);
+    assert.ok(!d.integrations.includes('imagegen'), q);
+  }
+  for (const q of ['Спроектируй авторский hero сайта для мебельной коллекции',
+    'Предложи концепцию авторского hero сайта', 'Design a commercial hero section']) {
+    const d = route(q, 'framework:nextjs');
+    assert.equal(d.intent, 'design', q);
+    assert.deepEqual(d.skills, ['design-from-brief'], q);
+    assert.equal(d.useProjectContext, false, q);
+    assert.ok(!d.integrations.includes('imagegen'), q);
+  }
+  const exact = route('Сделай авторский hero-блок по этому макету Figma');
+  assert.equal(exact.intent, 'code');
+  assert.deepEqual(exact.skills, ['product-ui', 'build-from-design']);
+  for (const q of ['Сгенерируй кадр видео', 'Generate a video frame for decoder',
+    'Сгенерируй коммерческий кадр товара из видео', 'Generate a product shot extraction script',
+    'Fix the video frame rendering code', 'Создай ветку hero', 'Сделай коммит hero',
+    'Создай ветку hero для сайта', 'Write a commit message about a hero section',
+    'Составь промпт для авторского hero сайта', 'Не генерируй коммерческий кадр товара',
+  ]) {
+    const d = route(q);
+    assert.ok(!d.skills.some(skill => ['visual-assets', 'product-ui', 'design-from-brief', overlay].includes(skill)), q);
+    assert.ok(!d.integrations.some(tool => ['imagegen', 'frontend-design'].includes(tool)), q);
+  }
+});
+
+test('shot planning, text-only output and folders never suggest image generation', t => {
+  const { route } = project(t);
+  for (const q of [
+    'Create a product shot list for our furniture catalogue. Text only.',
+    'Generate a product shot list, no images', 'Generate a product shot checklist for photographer',
+    'Create a brief for product photography', 'Составь список коммерческих кадров товара',
+    'Сгенерируй чек-лист кадров товара, без изображений', 'Подготовь план кадров товара',
+    'Create a product shot, text only', 'Create a product shot no images',
+    'Create a product shot text only', 'Generate product shot. Do not generate images until I approve.',
+    'Сгенерируй коммерческий кадр товара, без генерации изображений',
+    'Сгенерируй коммерческий кадр товара только текстом',
+    'Create a checklist for implementing an image upload component',
+  ]) {
+    const d = route(q);
+    assert.deepEqual(d.integrations, [], q);
+    assert.equal(d.advisoryOnly, true, q);
+    assert.equal(d.intent, 'image', q);
+  }
+  assert.equal(route('Create a product shot list for our furniture catalogue. Text only.').output, 'text');
+  assert.equal(route('Подготовь план кадров товара').output, 'text');
+  for (const q of ['Create a product shots folder', 'Create a folder for product shots', 'Создай папку для кадров товара']) {
+    const d = route(q);
+    assert.ok(!d.skills.includes('visual-assets'), q);
+    assert.ok(!d.integrations.includes('imagegen'), q);
+  }
+  // Output instructions must not be mistaken for an object's layout or contents.
+  for (const q of ['Create a product shot', 'Generate an image with text only on the label',
+    'Generate a poster with text only', 'Generate a poster containing plain text only',
+    'Create a product shot with no images of people', 'Create a product shot. Do not generate images of people.',
+    'Create a product shots folder icon image', 'Create an album cover image', 'Generate a brief illustration']) {
+    const d = route(q);
+    assert.equal(d.intent, 'image', q);
+    assert.ok(!d.advisoryOnly, q);
+    assert.deepEqual(d.integrations, ['imagegen'], q);
+  }
+});
+
+test('website creation and design select the UI workflow, not every mention of a site', t => {
+  const { route } = project(t);
+  for (const q of ['Создай коммерческий сайт мебельной компании',
+    'Сделай сайт для авторской коллекции мебели', 'Build a commercial website']) {
+    const d = route(q);
+    assert.equal(d.intent, 'code', q);
+    assert.deepEqual(d.skills, ['product-ui'], q);
+    assert.deepEqual(d.integrations, [], q);
+  }
+  for (const q of ['Спроектируй имиджевый сайт для коллекции мебели',
+    'Design a commercial website for a furniture collection']) {
+    const d = route(q, 'framework:nextjs');
+    assert.equal(d.intent, 'design', q);
+    assert.deepEqual(d.skills, ['design-from-brief'], q);
+    assert.equal(d.useProjectContext, false, q);
+    assert.ok(!d.integrations.includes('imagegen'), q);
+  }
+  for (const q of ['Аудит сайта', 'Найди сайт', 'Напиши текст для сайта', 'Исправь API сайта',
+    'Audit a commercial website', 'Find a website', 'Write text for a website', 'Fix the website API']) {
+    const d = route(q);
+    assert.ok(!d.skills.some(skill => ['product-ui', 'design-from-brief', 'visual-assets'].includes(skill)), q);
+    assert.ok(!d.integrations.some(tool => ['imagegen', 'frontend-design'].includes(tool)), q);
+  }
+});

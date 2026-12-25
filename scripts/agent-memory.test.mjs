@@ -150,6 +150,166 @@ test('project map flags stale and missing entries and ranks symbols', t => {
   assert.ok(!existsSync(join(r.dir, '.agent', 'stack.json')));
 });
 
+test('project-map check reports missing coverage, not an empty green check', t => {
+  const r = repo(t);
+  r.put('lib/core.js', 'export function core() {}');
+  r.put('other/other.js', 'export function other() {}');
+  const head = r.commit();
+  const noCoverage = (...args) => {
+    const text = r.run('project-map', ['check', ...args]);
+    assert.equal(text.status, 2, text.stderr);
+    assert.match(text.stdout, /NO_COVERAGE/);
+    assert.doesNotMatch(text.stdout, /OK 0\/0/);
+    const json = r.run('project-map', ['check', '--json', ...args]);
+    assert.equal(json.status, 2, json.stderr);
+    const result = JSON.parse(json.stdout);
+    assert.equal(result.status, 'NO_COVERAGE');
+    return result;
+  };
+  assert.equal(noCoverage('lib').missingMap, true);
+  assert.equal(existsSync(join(r.dir, '.agent')), false, 'check never creates a map');
+  r.put('.agent/map.md', '# Notes only\n- path without a recorded commit\n');
+  assert.deepEqual(noCoverage().entries, []);
+  r.put('.agent/map.md', `- \`lib\` @${head} — core\n`);
+  assert.deepEqual(noCoverage('other').uncoveredScopes, ['other']);
+  assert.deepEqual(noCoverage('lib', 'other').uncoveredScopes, ['other']);
+  const covered = r.run('project-map', ['check', '--json', 'lib']);
+  assert.equal(covered.status, 0, covered.stderr);
+  assert.equal(JSON.parse(covered.stdout).status, 'OK');
+});
+
+test('project-map does not cover a missing requested path through an existing ancestor', t => {
+  const r = repo(t);
+  r.put('scripts/current.js', 'export function current() {}');
+  const head = r.commit();
+  r.put('.agent/map.md', `- \`scripts\` @${head} — scripts\n`);
+  const absent = './scripts/../scripts/does-not-exist.js';
+  for (const json of [false, true]) {
+    const result = r.run('project-map', ['check', ...(json ? ['--json'] : []), absent, 'scripts/current.js']);
+    assert.equal(result.status, 2, result.stdout + result.stderr);
+    if (json) {
+      const report = JSON.parse(result.stdout);
+      assert.equal(report.status, 'NO_COVERAGE');
+      assert.deepEqual(report.missingScopes, ['scripts/does-not-exist.js']);
+      assert.deepEqual(report.uncoveredScopes, report.missingScopes);
+      assert.equal(report.entries.length, 1, 'ancestor is still a valid map entry');
+    } else {
+      assert.match(result.stdout, /MISSING_SCOPE: scripts\/does-not-exist\.js/);
+      assert.match(result.stdout, /NO_COVERAGE/);
+      assert.doesNotMatch(result.stdout, /OK/);
+    }
+  }
+  const check = scope => {
+    const result = r.run('project-map', ['check', '--json', scope]);
+    return { exit: result.status, ...JSON.parse(result.stdout) };
+  };
+  const existing = check('./scripts/../scripts/current.js');
+  assert.equal(existing.exit, 0);
+  assert.deepEqual(existing.missingScopes, []);
+  r.put('scripts/untracked.js', 'export function untracked() {}');
+  const untracked = check('scripts/untracked.js');
+  assert.equal(untracked.exit, 2);
+  assert.equal(untracked.status, 'UNVERIFIED');
+  assert.deepEqual(untracked.missingScopes, []);
+  assert.deepEqual(untracked.uncoveredScopes, []);
+  assert.deepEqual(untracked.unpinnedScopes, ['scripts/untracked.js']);
+  assert.ok(untracked.problems.some(p => p.kind === 'STALE'));
+  r.put('scripts/current.js', 'export function dirty() {}');
+  const dirty = check('scripts/current.js');
+  assert.equal(dirty.exit, 2);
+  assert.equal(dirty.status, 'UNVERIFIED');
+  assert.deepEqual(dirty.missingScopes, []);
+  assert.deepEqual(dirty.uncoveredScopes, []);
+  assert.deepEqual(dirty.unpinnedScopes, []);
+});
+
+test('project-map never marks ignored, staged-only or Git metadata paths as fresh', t => {
+  const r = repo(t);
+  r.put('.gitignore', 'scripts/ignored.js\n');
+  r.put('scripts/current.js', 'export function current() {}');
+  const head = r.commit();
+  r.put('scripts/ignored.js', 'ignored');
+  const scope = path => {
+    const result = r.run('project-map', ['check', '--json', path]);
+    assert.equal(result.status, 2, result.stdout + result.stderr);
+    const report = JSON.parse(result.stdout);
+    assert.equal(report.status, 'UNVERIFIED');
+    assert.deepEqual(report.missingScopes, []);
+    assert.deepEqual(report.unpinnedScopes, [path]);
+    return report;
+  };
+  for (const path of ['scripts/ignored.js', '.git/HEAD']) {
+    r.put('.agent/map.md', `- \`${path}\` @${head} — unproven\n`);
+    assert.ok(scope(path).problems.some(p => p.kind === 'UNPINNED'));
+  }
+  r.put('.agent/map.md', `- \`scripts\` @${head} — ancestor\n`);
+  assert.deepEqual(scope('scripts/ignored.js').problems, [], 'the ancestor itself is unchanged, but this scope is not pinned');
+  const text = r.run('project-map', ['check', 'scripts/ignored.js']);
+  assert.equal(text.status, 2);
+  assert.match(text.stdout, /UNPINNED_SCOPE: scripts\/ignored\.js/);
+  assert.doesNotMatch(text.stdout, /OK 1\/1/);
+  r.put('.agent/map.md', `- \`scripts\` @${head} — ancestor → SPEC: scripts/ignored.js\n`);
+  const spec = r.run('project-map', ['check', '--json', 'scripts']);
+  assert.equal(spec.status, 2);
+  assert.ok(JSON.parse(spec.stdout).problems.some(p => p.kind === 'UNKNOWN-SPEC'));
+  r.put('scripts/staged.js', 'staged only');
+  r.git('add', 'scripts/staged.js');
+  r.put('.agent/map.md', `- \`scripts/staged.js\` @${head} — unproven\n`);
+  assert.ok(scope('scripts/staged.js').problems.some(p => p.kind === 'UNPINNED'));
+});
+
+test('project-map scoped and missing-map checks do not read unrelated active changes unless requested', t => {
+  const r = repo(t);
+  r.put('lib/core.js', 'export function core() {}');
+  r.put('openspec/changes/other/tasks.md', '- [ ] other task\n');
+  const head = r.commit();
+  const check = (...args) => JSON.parse(r.run('project-map', ['check', '--json', ...args]).stdout);
+  assert.deepEqual(check().changes, []);
+  r.put('.agent/map.md', `- \`lib\` @${head} — lib\n`);
+  assert.deepEqual(check('lib').changes, []);
+  assert.deepEqual(check('missing').changes, []);
+  assert.deepEqual(check('lib', '--active').changes, [{name:'other', done:0, total:1}]);
+  assert.deepEqual(check().changes, [{name:'other', done:0, total:1}]);
+  // A directory in place of a task file would throw if the unrelated change were read.
+  r.put('openspec/changes/broken/tasks.md/sentinel', 'not a task file');
+  assert.equal(check('lib').status, 'OK');
+  assert.equal(check('missing').status, 'NO_COVERAGE');
+});
+
+test('project-map checks only relevant paths and the mapped contract; committed and local contract edits require rereview', t => {
+  const r = repo(t);
+  r.put('lib/core.js', 'export function charge() {}');
+  r.put('other/other.js', 'export function other() {}');
+  const spec = 'openspec/specs/billing/spec.md';
+  r.put(spec, '# Amount\nMinor units.');
+  const first = r.commit();
+  const map = (anchor, specAnchor = '') => r.put('.agent/map.md', `- \`lib/core.js\` @${anchor} — charge → SPEC: ${spec}${specAnchor ? `@${specAnchor}` : ''}\n- \`other\` @${first} — unrelated\n`);
+  map(first);
+  const check = () => {
+    const res = r.run('project-map', ['check', '--json', 'lib']);
+    assert.equal(res.stderr, '');
+    return { exit: res.status, ...JSON.parse(res.stdout) };
+  };
+  r.put('other/other.js', 'export function changed() {}');
+  assert.equal(check().exit, 0, 'unrelated dirty path does not invalidate lib');
+  r.put(spec, '# Amount\nMajor units.');
+  let stale = check();
+  assert.equal(stale.exit, 2);
+  assert.ok(stale.problems.some(p => p.kind === 'SPEC-STALE'));
+  const second = r.commit();
+  for (const specAnchor of ['', first]) {
+    map(first, specAnchor);
+    stale = check();
+    assert.equal(stale.exit, 2);
+    assert.ok(stale.problems.some(p => p.kind === 'SPEC-STALE' && p.changed.includes(spec)));
+    assert.ok(!stale.problems.some(p => p.kind === 'STALE'));
+  }
+  map(second, second);
+  assert.equal(check().exit, 0, 'reviewing the current contract restores the path entry');
+  r.git('mv', 'lib/core.js', 'lib/renamed.js');
+  assert.ok(check().problems.some(p => p.kind === 'MISSING'));
+});
+
 test('grill requests route to the grilling skill', t => {
   const r = repo(t);
   assert.equal(r.run('skill-lock', ['init']).status, 0);
@@ -192,7 +352,7 @@ test('project-map archive blocks unfinished or unmerged changes and archives fin
   r.put('openspec/changes/add-x/specs/core/spec.md', `# Delta\n\n## ADDED Requirements\n\n${requirement('New', 'return x')}\n## REMOVED Requirements\n\n### Requirement: Old\n`);
   r.commit();
 
-  assert.match(r.run('project-map', ['check']).stdout, /ACTIVE openspec\/changes\/add-x \(задачи 1\/2\)/);
+  assert.match(r.run('project-map', ['check', '--active']).stdout, /ACTIVE openspec\/changes\/add-x \(задачи 1\/2\)/);
   const blocked = r.run('project-map', ['archive', 'add-x']);
   assert.equal(blocked.status, 2);
   assert.match(blocked.stdout, /BLOCKED tasks\.md: не отмечено 1/);
@@ -210,7 +370,7 @@ test('project-map archive blocks unfinished or unmerged changes and archives fin
   assert.ok(target, done.stdout);
   assert.ok(existsSync(join(r.dir, target, 'tasks.md')));
   assert.ok(!existsSync(join(r.dir, 'openspec/changes/add-x')));
-  assert.doesNotMatch(r.run('project-map', ['check']).stdout, /ACTIVE/);
+  assert.doesNotMatch(r.run('project-map', ['check', '--active']).stdout, /ACTIVE/);
   assert.equal(r.run('project-map', ['archive', '../x']).status, 1);
 });
 
@@ -265,7 +425,11 @@ test('ranking selects an explicit file after 4000 others and scoped map notices 
   r.put('.agent/modules/core.md', '- `z` @' + head + ' — chosen\n- `missing` @' + head);
   const result = JSON.parse(r.run('project-map',['symbols','--json','--focus', original]).stdout);
   assert.match(result.text, /^z\/core.js:/);
-  assert.ok(result.skipped >= 2);
+  assert.deepEqual(result.inventoryScopes, ['z']);
+  assert.equal(result.inferredScope, true);
+  assert.equal(result.candidates, 1);
+  assert.equal(result.sourceReads, 1);
+  assert.equal(result.coverage.outsideFocus, 0);
   const check = () => r.run('project-map',['check','z','--map','.agent/modules/core.md']);
   assert.equal(check().status, 0);
   r.git('checkout','-qb','changed');

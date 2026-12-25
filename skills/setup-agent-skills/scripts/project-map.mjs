@@ -20,20 +20,29 @@ const git = (root, args) => {
 const entryLine = /^\s*[-*]\s+`?([^`\s@]+)`?\s+@([0-9a-f]{7,40})\b/i;
 // Optional "SPEC: path[@reviewed-commit]": the reviewed commit records a check that the spec still matches the code.
 const specRef = /\bSPEC:\s*`?([^\s`@]+)(?:@([0-9a-f]{7,40}))?`?/i;
+const treePath = (root, revision, path) => {
+  // Exact tree/object lookup: directories are checked without listing their contents.
+  const type = git(root, ['cat-file', '-t', path === '.' ? `${revision}^{tree}` : `${revision}:${path}`])?.trim();
+  return type === 'tree' || type === 'blob' || type === 'commit';
+};
 const changedSince = (root, commit, path, exclude = []) => {
-  const committed = git(root, ['diff', '--name-only', commit, 'HEAD', '--', path, ...exclude.map(item => `:(exclude)${item}`)]);
-  const local = git(root, ['status', '--porcelain', '--', path, ...exclude.map(item => `:(exclude)${item}`)]);
+  const pathspec = [`:(literal)${path}`, ...exclude.map(item => `:(exclude,literal)${item}`)];
+  const committed = git(root, ['diff', '--name-only', commit, 'HEAD', '--', ...pathspec]);
+  const local = git(root, ['status', '--porcelain', '--', ...pathspec]);
   if (committed === null || local === null) return null;
   return [...new Set(`${committed}${local.replace(/^.{3}/gm, '')}`.split('\n').filter(Boolean))];
 };
 const listed = (kind, where, changed) => ({ kind, where, changed: changed.slice(0, 5), more: Math.max(0, changed.length - 5) });
 
-function checkSpec(root, path, spec, reviewed, where) {
+function checkSpec(root, path, spec, reviewed, where, entryCommit) {
   if (!existsSync(join(root, spec))) return { kind: 'MISSING-SPEC', where: `${where} → ${spec}` };
-  const local = git(root, ['status', '--porcelain', '--', spec]);
-  if (local === null) return { kind: 'UNKNOWN', where };
-  if (local.trim()) return { kind: 'SPEC-STALE', where: where + ' → ' + spec };
-  let base = git(root, ['log', '-1', '--format=%H', '--', spec])?.trim();
+  // A committed contract can change even when the mapped code is unchanged.
+  // The anchor is the explicit review commit, or the map entry's commit.
+  const specChanged = changedSince(root, reviewed || entryCommit, spec);
+  if (!specChanged) return { kind: 'UNKNOWN', where };
+  if (specChanged.length) return listed('SPEC-STALE', `${where} → ${spec}`, specChanged);
+  if (!treePath(root, reviewed || entryCommit, spec) || !treePath(root, 'HEAD', spec)) return { kind: 'UNKNOWN-SPEC', where: `${where} → ${spec}` };
+  let base = git(root, ['log', '-1', '--format=%H', '--', `:(literal)${spec}`])?.trim();
   if (!base) return { kind: 'UNKNOWN', where };
   if (reviewed && git(root, ['merge-base', '--is-ancestor', base, reviewed]) !== null) base = reviewed;
   const changed = changedSince(root, base, path, [spec, 'openspec']);
@@ -51,28 +60,37 @@ export function activeChanges(root) {
   }).sort((a, b) => a.name.localeCompare(b.name));
 }
 
-export function checkMap(root, mapPath = join(root, '.agent', 'map.md'), scopes = []) {
-  const changes = activeChanges(root);
-  if (!existsSync(mapPath)) return { missingMap: true, entries: [], problems: [], changes };
+export function checkMap(root, mapPath = join(root, '.agent', 'map.md'), scopes = [], { active = false } = {}) {
+  // An ancestor entry describes navigation, not existence of every descendant.
+  // Check only the explicitly requested (normalized) paths, no Git inventory.
+  const missingScopes = scopes.filter(scope => !existsSync(join(root, scope)));
+  const missing = new Set(missingScopes);
+  const unpinnedScopes = scopes.filter(scope => !missing.has(scope) && !treePath(root, 'HEAD', scope));
+  if (!existsSync(mapPath)) return { missingMap: true, entries: [], problems: [], changes: active ? activeChanges(root) : [], status: 'NO_COVERAGE', uncoveredScopes: scopes, missingScopes, unpinnedScopes };
+  const overlaps = (scope, path) => prefixOf(scope, path) || prefixOf(path, scope);
   const entries = [];
   const problems = [];
   readFileSync(mapPath, 'utf8').split(/\r?\n/).forEach((line, index) => {
     const match = entryLine.exec(line);
     if (!match) return;
     const [, path, commit] = match;
-    if (scopes.length && !scopes.some(scope => scope === '.' || scope === path || path.startsWith(scope + '/') || scope.startsWith(path + '/'))) return;
+    if (scopes.length && !scopes.some(scope => overlaps(scope, path))) return;
     const entry = entries.push({ path, commit, line: index + 1 }) - 1;
     const where = `${path} (строка ${index + 1})`;
     const report = problem => problem && problems.push({ ...problem, entry });
     if (!existsSync(join(root, path))) return report({ kind: 'MISSING', where });
     if (git(root, ['cat-file', '-e', `${commit}^{commit}`]) === null) return report({ kind: 'UNKNOWN-COMMIT', where: `${where} @${commit}` });
+    if (!treePath(root, commit, path)) return report({ kind: 'UNPINNED', where: `${where} @${commit}` });
     const changed = changedSince(root, commit, path);
     if (!changed) return report({ kind: 'UNKNOWN', where });
     if (changed.length) report(listed('STALE', where, changed));
     const spec = specRef.exec(line);
-    if (spec) report(checkSpec(root, path, spec[1], spec[2], where));
+    if (spec) report(checkSpec(root, path, spec[1], spec[2], where, commit));
   });
-  return { missingMap: false, entries, problems, changes };
+  const uncoveredScopes = scopes.filter(scope => missing.has(scope) || !entries.some(entry => overlaps(scope, entry.path)));
+  const status = !entries.length || uncoveredScopes.length ? 'NO_COVERAGE' : problems.length || unpinnedScopes.length ? 'UNVERIFIED' : 'OK';
+  const changes = active || (!scopes.length && status !== 'NO_COVERAGE') ? activeChanges(root) : [];
+  return { missingMap: false, entries, problems, changes, status, uncoveredScopes, missingScopes, unpinnedScopes };
 }
 
 const requirementBlocks = text => {
@@ -229,7 +247,18 @@ function inventory(root, scopes) {
 }
 
 export function symbols(root, scopes = [], { budget = 1000, focus = [] } = {}) {
-  const { tracked, dirty, paths, invalidNames } = inventory(root, scopes);
+  // Infer a bounded inventory for a bare --focus. A nested file keeps its
+  // same-directory neighbors; a directory or top-level file keeps its own scope.
+  // An explicit positional scope always wins. Never enumerate '.' just because
+  // a file at the root was requested.
+  const inferred = !scopes.length && focus.length > 0;
+  const inventoryScopes = inferred ? [...new Set(focus.map(path => {
+    const parent = dirname(path);
+    if (parent === '.') return path;
+    try { return lstatSync(join(root, path)).isFile() ? parent : path; }
+    catch { return path; }
+  }))] : scopes;
+  const { tracked, dirty, paths, invalidNames } = inventory(root, inventoryScopes);
   const candidates = [...paths].filter(path => !excluded.test(path));
   const focused = path => focus.some(scope => prefixOf(scope, path));
   const neighbors = new Set(focus.map(dirname));
@@ -243,7 +272,7 @@ export function symbols(root, scopes = [], { budget = 1000, focus = [] } = {}) {
   const cache = readIndex(root, 'project-map.json', 1);
   let changed = false, remaining = scanBytes, cacheHits = 0, sourceReads = 0, sourceBytes = 0;
   const forget = path => { if (cache.delete(path)) changed = true; };
-  for (const path of cache.keys()) if ((!scopes.length || scopes.some(s => prefixOf(s, path))) && !paths.has(path)) forget(path);
+  for (const path of cache.keys()) if ((!inventoryScopes.length || inventoryScopes.some(s => prefixOf(s, path))) && !paths.has(path)) forget(path);
   const pathOnly = (path, reason) => { parsed.push({ path, defs: [], words: [], reason }); coverage.pathOnly++; };
   for (const path of files) {
     const abs = join(root, path);
@@ -301,7 +330,8 @@ export function symbols(root, scopes = [], { budget = 1000, focus = [] } = {}) {
   }
   const omittedRecords = ranked.length - shown + ranked.reduce((n, file) => n + file.defs.length, 0) - shownDefs;
   return { candidates: candidates.length, files: parsed.length, skipped: candidates.length - parsed.length + coverage.pathOnly + invalidNames,
-    shown, coverage, omittedRecords, cacheHits, sourceReads, sourceBytes, text: out.join('\n') };
+    shown, coverage, omittedRecords, cacheHits, sourceReads, sourceBytes, text: out.join('\n'),
+    inventoryScopes: inventoryScopes.length ? inventoryScopes : ['.'], inferredScope: inferred };
 }
 
 
@@ -399,7 +429,7 @@ function searchPage(root, scopes, { query, pageSize, cursor }) {
 function main() {
   const { values, positionals } = parseArgs({
     allowPositionals: true,
-    options: { budget: { type: 'string' }, focus: { type: 'string', multiple: true }, map: { type: 'string' }, json: { type: 'boolean' },
+    options: { budget: { type: 'string' }, focus: { type: 'string', multiple: true }, map: { type: 'string' }, json: { type: 'boolean' }, active: { type: 'boolean' },
       query: { type: 'string' }, 'page-size': { type: 'string' }, cursor: { type: 'string' } },
   });
   const [command, ...scopes] = positionals;
@@ -422,17 +452,24 @@ function main() {
     return;
   }
   if (command === 'check') {
-    const result = checkMap(root, values.map ? resolve(values.map) : undefined, scopes.map(rel));
+    const result = checkMap(root, values.map ? resolve(values.map) : undefined, scopes.map(rel), { active: values.active });
+    if (result.status !== 'OK') process.exitCode = 2;
     if (values.json) return console.log(JSON.stringify(result, null, 2));
     for (const change of result.changes) console.log(`ACTIVE openspec/changes/${change.name} (задачи ${change.done}/${change.total})`);
-    if (result.missingMap) return console.log('NOTE .agent/map.md нет: добавь при повторной пользе (формат в deliver-feature/references/memory.md).');
+    for (const scope of result.missingScopes) console.log(`MISSING_SCOPE: ${printable(scope)} отсутствует или недоступна`);
+    for (const scope of result.unpinnedScopes) console.log(`UNPINNED_SCOPE: ${printable(scope)} не подтверждена HEAD`);
+    if (result.missingMap) return console.log('NO_COVERAGE: карта отсутствует; добавь при повторной пользе (формат в deliver-feature/references/memory.md).');
     for (const problem of result.problems) {
       const tail = problem.changed ? `: ${problem.changed.join(', ')}${problem.more ? ` и ещё ${problem.more}` : ''}` : '';
       console.log(`${problem.kind} ${problem.where}${tail}`);
     }
+    if (result.status === 'NO_COVERAGE') {
+      const missing = result.uncoveredScopes.map(printable).join(', ');
+      return console.log('NO_COVERAGE: нет записей для ' + (missing || 'проверяемой области'));
+    }
     const flagged = new Set(result.problems.map(problem => problem.entry)).size;
-    console.log(`OK ${result.entries.length - flagged}/${result.entries.length} записей актуальны`);
-    if (result.problems.length) process.exitCode = 2;
+    const label = result.unpinnedScopes.length ? 'UNVERIFIED' : 'OK';
+    console.log(`${label} ${result.entries.length - flagged}/${result.entries.length} записей актуальны; только записанные пути и SPEC; статус ${result.status}`);
     return;
   }
   if (command === 'archive') {
@@ -450,10 +487,11 @@ function main() {
     const result = symbols(root, scopes.map(rel), { budget, focus: (values.focus ?? []).map(rel) });
     if (values.json) return console.log(JSON.stringify(result, null, 2));
     console.log(result.text || 'NOTE Определения не найдены.');
-    console.log(`# ${result.shown}/${result.candidates} paths; path-only ${result.coverage.pathOnly}, outside focus ${result.coverage.outsideFocus}, skipped for symbols ${result.skipped}, invalid UTF-8 names ${result.coverage.invalidNames}, output records omitted ${result.omittedRecords}; lexical hints, budget ~${budget} tokens`);
+    console.log(`# ${result.shown}/${result.candidates} paths; path-only ${result.coverage.pathOnly}, outside focus within inventory ${result.coverage.outsideFocus}, skipped for symbols ${result.skipped}, invalid UTF-8 names ${result.coverage.invalidNames}, output records omitted ${result.omittedRecords}; lexical hints, budget ~${budget} tokens`);
+    if (!result.inventoryScopes.includes('.')) console.log('# Counts within inventory scopes only; outside scopes not enumerated.');
     return;
   }
-  throw new Error('Usage: project-map.mjs check [--map FILE] | archive <change> | symbols [paths...] [--budget N] [--focus PATH] | search [paths...] --query TEXT [--page-size N] [--cursor TOKEN]');
+  throw new Error('Usage: project-map.mjs check [paths...] [--map FILE] [--active] | archive <change> | symbols [paths...] [--budget N] [--focus PATH] | search [paths...] --query TEXT [--page-size N] [--cursor TOKEN]');
 }
 
 try {

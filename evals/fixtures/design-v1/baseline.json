@@ -1,0 +1,141 @@
+{
+  "revision": "f163aa6596070f7950b607237ee2ef1d8f062406",
+  "tree": "35d09f3ed7a94e7c196d1608a9045cfb69f685d2",
+  "profiles": {
+    "START.md": {
+      "bytes": 1705,
+      "sha256": "4c5033b61b6f70b350ca3ea9aa2a8a5fe9340b76c9e184ce4b5c563e9be854d2"
+    },
+    "START-lite.md": {
+      "bytes": 1454,
+      "sha256": "97c4a5dbce73614dc4ff611de845ad58a4ac2fe161bfb6517f178f9e8dd92339"
+    },
+    "ROUTES.md": {
+      "bytes": 2677,
+      "sha256": "ce4f8bf44d1c1f09914d2046ee762f0dc740b61a2bfb4b875a1f025977facd3c"
+    },
+    "skills/setup-agent-skills/references/project-rules.md": {
+      "bytes": 1746,
+      "sha256": "d3d1e88e88d6e0ea27519ad2c9e6e2aed414e841ad78ed00ab16302dece427c7"
+    },
+    "skills/product-ui/SKILL.md": {
+      "bytes": 2250,
+      "sha256": "6abcc753d9a8879231158262d37852fbc3633d74ac3ca1d65aa7e60ff85758ca"
+    },
+    "skills/product-ui/references/modes.md": {
+      "bytes": 1970,
+      "sha256": "b5347e7f167a5d5881a8d02dd49643d3c8c7878d331d442508abe49d9dddad2a"
+    },
+    "skills/product-ui/references/visual-patterns.md": {
+      "bytes": 2111,
+      "sha256": "73b7419e60c1113ae5bf23e60b18b9ac8c3dc51358a00a9a41f24bc524e58eeb"
+    },
+    "skills/product-ui/references/ui-copy.md": {
+      "bytes": 3073,
+      "sha256": "9b373bbed062b377fb0a27a3b5f1edb9a7736048bef940b37fdf03a7c3c8a029"
+    },
+    "skills/design-from-brief/SKILL.md": {
+      "bytes": 3762,
+      "sha256": "245f82186cfe903a790fe13fe08d8b342d0f6834e1478e1a0387a1be2282dd23"
+    },
+    "skills/visual-assets/SKILL.md": {
+      "bytes": 2263,
+      "sha256": "321a2f2c9e5388f1163046b7e7de07d3c97192866304c543a435d22af2a30688"
+    },
+    "skills/creative-originality/SKILL.md": {
+      "bytes": 2268,
+      "sha256": "fd81804cd577a1a04ab79efa4c3468c1d1eb053230ac7214bdfe8f02e98d4aea"
+    },
+    "skills/design-system/SKILL.md": {
+      "bytes": 2674,
+      "sha256": "b64514819ce0b6300fb587c69a493bd56e68649a257ac649d4fef2728a0f183c"
+    },
+    "skills/build-from-design/SKILL.md": {
+      "bytes": 2982,
+      "sha256": "7815a237f779cf078534f53587b3aa2aaa041b7961686daf8af2843e3a5b6fe9"
+    },
+    "skills/deliver-feature/SKILL.md": {
+      "bytes": 2175,
+      "sha256": "419135aa2090f82353ae0172e71215728078d9111dc5d7edfebece2c4f61430c"
+    },
+    "skills/deliver-feature/references/capabilities.md": {
+      "bytes": 940,
+      "sha256": "03cc480d900ca73f6e999ea698ef876f2faf7d7f2e1e0bd08fa2eac9cf57bf95"
+    },
+    "skills/deliver-feature/references/memory.md": {
+      "bytes": 1733,
+      "sha256": "db8b965ab3e0e1959a8ec0a1d7102a1421073dab077091a0ad38b74299ef538d"
+    },
+    "skills/deliver-feature/references/long-work.md": {
+      "bytes": 2744,
+      "sha256": "e327d3e5869be099040f7a0de0851616d8dbada280f2550d5b8332f13c265330"
+    }
+  },
+  "previous_pilots": {
+    "creative-pilot.md": "text-only; no actual images, runtime or full usage",
+    "unique-pilot.md": "text-only; no actual image/runtime or full usage"
+  },
+  "scope": "Byte sizes, hashes and static o200k_base measured/ceiling pairs from check-budget.py --report; none is billed-token usage.",
+  "static_o200k_base_budget": {
+    "START.md": [
+      263,
+      360
+    ],
+    "START-lite.md": [
+      223,
+      240
+    ],
+    "ROUTES.md": [
+      512,
+      550
+    ],
+    "bundle-metadata-estimate": [
+      977,
+      992
+    ],
+    "local-fix": [
+      276,
+      389
+    ],
+    "nextjs-ui": [
+      2335,
+      2422
+    ],
+    "new-ui": [
+      3395,
+      3439
+    ],
+    "design-to-code": [
+      3467,
+      3554
+    ],
+    "architecture-change": [
+      1608,
+      1912
+    ],
+    "visual-assets": [
+      643,
+      939
+    ],
+    "memory": [
+      946,
+      1300
+    ],
+    "long-work": [
+      1107,
+      1235
+    ],
+    "photo-edit": [
+      1087,
+      1200
+    ],
+    "ui-copy": [
+      1098,
+      1250
+    ],
+    "creative-ideation": [
+      595,
+      620
+    ]
+  }
+}

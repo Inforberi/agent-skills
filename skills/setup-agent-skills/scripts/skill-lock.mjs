@@ -501,7 +501,11 @@ function classifyTask(text, requested, changedKeys) {
   }
   // Advice can benefit from a specialist, but a text-only request must never
   // recommend invoking a generator. Include constraints e.g. "don't edit the face".
-  const advisoryOnly = new RegExp(image.promptOnly, 'iu').test(first) && word(image.target).test(entry.firstStep);
+  const imageContainer = new RegExp(image.containerOnly, 'iu').test(first);
+  const imagePlan = !imageContainer && new RegExp(image.planOnly, 'iu').test(first);
+  const imageAdvice = !imageContainer && ((new RegExp(image.promptOnly, 'iu').test(first) && word(image.target).test(entry.firstStep)) || imagePlan);
+  const noRender = new RegExp(image.noRender, 'iu').test(entry.firstStep)
+    || new RegExp(image.textArtifactOnly, 'iu').test(first);
   const code = modes.get('code');
   let fileScoped = false, packageScope = null, localKeys = [];
   let probes = 0;
@@ -509,7 +513,7 @@ function classifyTask(text, requested, changedKeys) {
   let chosen = card ? code : requested && modes.get(requested);
   const clarify = !requested && !card && entry.needsClarification;
   const specific = !requested && !card && !clarify && explicitOperation(first, clauses.join(' '), entry.firstStep);
-  let profile = null, onec = false;
+  let profile = null, onec = false, briefDesign = false;
   if (specific) {
     chosen = modes.get(specific.intent);
     if (specific.id) profile = domainProfiles().find(p => p.intent === specific.intent && p.id === specific.id);
@@ -517,7 +521,7 @@ function classifyTask(text, requested, changedKeys) {
   }
   if (clarify) chosen = modes.get('direct');
   if (!chosen && entry.setup) chosen = modes.get('setup');
-  if (!chosen && advisoryOnly) chosen = image;
+  if (!chosen && imageAdvice) chosen = image;
   if (!chosen && interview) chosen = modes.get('general');
   if (!chosen && scout) chosen = code;
   if (!chosen && new RegExp(modes.get('code').directException, 'iu').test(first)) chosen = modes.get('code');
@@ -554,16 +558,18 @@ function classifyTask(text, requested, changedKeys) {
     for (const [clauseIndex, clause] of clauses.entries()) {
       // Prefer the first requested artifact: "image of a website" vs "website for images".
       const candidates = hints.intents.flatMap(rule => {
+        if (rule.id === 'image' && imageContainer) return [];
         const phrase = rule.phrases && word(rule.phrases).exec(clause);
+        const brief = rule.briefPhrases && word(rule.briefPhrases).exec(clause);
         const action = rule.action && word(rule.action).exec(clause);
         const target = action && word(rule.target).exec(clause);
-        if (!phrase && !target) {
+        if (!phrase && !target && !brief) {
           const secondary = rule.contextual && word(rule.contextual.action).test(clause)
             && word(rule.contextual.context).test(entry.firstStep);
           return secondary || (rule.standalone && word(rule.standalone).test(clause))
             ? [{ rule, at: Infinity }] : [];
         }
-        return [{ rule, at: Math.min(phrase?.index ?? Infinity, target?.index ?? Infinity) }];
+        return [{ rule, at: Math.min(phrase?.index ?? Infinity, target?.index ?? Infinity, brief?.index ?? Infinity), brief: Boolean(brief) }];
       });
       // A software artifact still wins when the product happens to be about travel,
       // finance or health. 1C is also a business product; the brand isn't code intent.
@@ -594,6 +600,7 @@ function classifyTask(text, requested, changedKeys) {
       }
       if (best) {
         chosen = best.rule;
+        briefDesign = Boolean(best.brief);
         fileScoped = Boolean(file && best.rule === code);
         if (fileScoped) { localKeys = file.localKeys; packageScope = file.packageScope; }
       }
@@ -614,6 +621,7 @@ function classifyTask(text, requested, changedKeys) {
     else packageScope = namedRepair(first);
   }
   const keys = [...(interview && chosen.id === 'general' ? ['task:grill'] : (chosen.key ? [chosen.key] : [])), ...localKeys];
+  if (chosen.id === 'design' && (briefDesign || (requested && chosen.briefPhrases && word(chosen.briefPhrases).test(first)))) keys.push('task:design-from-brief');
   if (card) keys.push('task:execute');
   if (!card && scout && chosen.id === 'code') keys.push('task:scout');
   if (packageScope?.primary && !keys.includes(packageScope.primary)) keys.push(packageScope.primary);
@@ -644,8 +652,8 @@ function classifyTask(text, requested, changedKeys) {
   if (coverage === 'exhaustive') profile = { owner: 'code-review', path: 'skills/code-review/references/coverage.md' };
   const reason = requested ? 'explicit_intent' : card ? 'delegation_card' : specific ? specific.reason : clarify ? 'missing_deliverable' : decision === 'unknown_or_abstain' ? 'no_match'
     : interview ? 'decision_interview' : scout ? 'trace_consumers' : reviewScope ? 'review_target' : decision === 'profile' ? 'requested_artifact' : 'direct_operation';
-  return { intent: chosen.id, decision, reason, operation: card ? 'execute_card' : diagnostic || specific?.operation, output: card ? 'scoped_report' : diagnostic ? 'findings' : specific?.output, readOnly: card?.readOnly || Boolean(diagnostic), reviewScope, coverage, useProjectContext: chosen.id === 'code' && !entry.remoteReview, keys, positiveQuery, workflow, contextLevel, isolatedStack, packageScope,
-    profile, clarification: clarify ? entry.question : null, advisoryOnly: advisoryOnly && chosen.id === 'image' };
+  return { intent: chosen.id, decision, reason, operation: card ? 'execute_card' : diagnostic || specific?.operation, output: card ? 'scoped_report' : diagnostic ? 'findings' : specific?.output ?? (chosen.id === 'image' && imagePlan ? 'text' : undefined), readOnly: card?.readOnly || Boolean(diagnostic), reviewScope, coverage, useProjectContext: chosen.id === 'code' && !entry.remoteReview, keys, positiveQuery, workflow, contextLevel, isolatedStack, packageScope,
+    profile, clarification: clarify ? entry.question : null, advisoryOnly: chosen.id === 'image' && (imageAdvice || noRender || imageContainer) };
 }
 
 // A scanner key describes the checkout, not necessarily this change. Narrow the
