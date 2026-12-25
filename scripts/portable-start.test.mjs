@@ -20,6 +20,7 @@ test('chat quick start can be copied without navigating, installing, or resolvin
   const readme = read(new URL('README.md', root));
   assert.equal(readme.split('<!-- agent-skills:paste:start -->\n```text\n')[1].split('\nЗадача: …\n```')[0], lite);
   assert.ok(linked.startsWith(lite));
+  assert.match(lite, /Тесты кода — по запросу или явным правилам проекта/);
   assert.doesNotMatch(lite, /\]\(|https?:\/\/|node scripts|npx|Computer Use|git diff/i);
   for (const [, target] of linked.matchAll(/\]\(([^ )]+)\)/g)) {
     assert.ok(!target.includes(':') && existsSync(new URL(target, root)), target);

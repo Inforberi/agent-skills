@@ -113,8 +113,8 @@ function stopGate(root, input) {
   const script = name => JSON.stringify(fileURLToPath(new URL(`./${name}`, import.meta.url)));
   console.log(JSON.stringify({
     decision: 'block',
-    reason: `${status}. Сверь результат с требованиями задачи (${shown}). Команды: node ${script('affected-checks.mjs')}; `
-      + `запуск: node ${script('quiet-run.mjs')} -- <команда>. Сообщи фактический результат. Если проверка достаточна, упала или недоступна, назови результат и заверши без повтора.`,
+    reason: `${status}. Сверь результат с требованиями задачи (${shown}). Без разрешения на тесты не запускай. Если запуск не предусмотрен — diff и NOT_RUN. `
+      + `Только при разрешённом запуске: при неясной команде node ${script('affected-checks.mjs')}; запуск: node ${script('quiet-run.mjs')} -- <команда>. Если проверка достаточна, упала или недоступна, назови результат и заверши без повтора.`,
   }));
 }
 
@@ -291,6 +291,8 @@ function main() {
     }
     runnerArgs.push(file);
   }
+  // Post-edit hooks do not know task-local prohibitions. Enable only separately approved
+  // formatter/linter commands; review or skip/disable the runner before a prohibited edit.
   const result = spawnSync('sh', runnerArgs, { ...commandOptions, cwd });
   if (result.status !== 0) {
     const diagnostics = [result.stdout, result.stderr, result.error?.message].filter(Boolean).join('\n').trim().split(/\r?\n/).slice(-20).join('\n');

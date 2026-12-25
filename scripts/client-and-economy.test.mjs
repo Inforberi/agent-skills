@@ -161,7 +161,9 @@ test('context-pack extracts ranges, symbols, signatures, related tests, and uses
   assert.equal(parsed.items[0].kind, 'symbol');
   assert.match(parsed.items[0].snippet, /return a \+ b/);
   assert.deepEqual(parsed.relatedTests, ['src/calc.test.mjs']);
-  assert.equal(parsed.checkCommand, 'npm run test');
+  assert.equal(parsed.checkCommand, null);
+  assert.equal(parsed.checkSource, 'candidate');
+  assert.deepEqual(parsed.checks, [{ cwd: '.', command: 'npm run test' }]);
   assert.equal(parsed.cacheHits, 0);
 
   const cached = repo.run('context-pack', ['--json', 'src/calc.mjs']);
@@ -175,7 +177,8 @@ test('context-pack extracts ranges, symbols, signatures, related tests, and uses
   assert.equal(card.status, 0, card.stderr);
   assert.match(card.stdout, /^GOAL: Fix add/m);
   assert.match(card.stdout, /^FILES: src\/calc\.mjs:5-7/m);
-  assert.match(card.stdout, /^CHECK: npm run test/m);
+  assert.match(card.stdout, /^CHECK: none$/m);
+  assert.match(card.stdout, /^CHECK CANDIDATES \(not authorized\): npm run test$/m);
   assert.ok(!card.stdout.includes('--- CONTEXT'));
 
   const embedded = repo.run('context-pack', ['--card', '--embed', '--goal', 'Fix add', 'src/calc.mjs:5-7']);

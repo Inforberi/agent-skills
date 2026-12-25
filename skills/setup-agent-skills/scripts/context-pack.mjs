@@ -125,8 +125,7 @@ function findRelatedTests(root, relFile, listing) {
 }
 
 // Commands are data, never shell snippets assembled from a module path.
-function findChecks(root, relFiles, explicit) {
-  if (explicit) return { checks: [{ cwd: '.', command: explicit }], missing: 0 };
+function findChecks(root, relFiles) {
   try {
     const contract = projectChecks(root, relFiles, shellQuote);
     if (contract) return { checks: contract.full, missing: contract.uncovered.length };
@@ -237,7 +236,7 @@ function main() {
   });
 
   if (!positionals.length) {
-    throw new Error('Usage: node context-pack.mjs [--cwd DIR] [--context N] [--max-lines M] [--max-bytes B] [--json] [--card --goal TEXT --write FILE] [--read-missing --session ID [--agent ID] --epoch ID [--ack TOKEN]] <target>...');
+    throw new Error('Usage: node context-pack.mjs [--cwd DIR] [--context N] [--max-lines M] [--max-bytes B] [--json] [--card --goal TEXT --write FILE] [--check COMMAND|none] [--read-missing --session ID [--agent ID] --epoch ID [--ack TOKEN]] <target>...\n--check declares a command; it does not authorize running it. Discovered checks are suggestions.');
   }
 
   if (values['read-missing'] && values.card && !values.embed && !values.json) throw new Error('--read-missing needs actual lines, not a references-only card');
@@ -427,14 +426,23 @@ function main() {
   if (acks.length !== acknowledged) console.error('context-pack: stale or out-of-scope acknowledgements ignored: '+(acks.length-acknowledged));
   if (cacheDirty) writeIndex(root, 'context-pack.json', 3, cache);
 
+  // CHECK is a caller declaration, not a grant. A repository can suggest checks, never assign them.
+  // JSON retains cwd/argv in checks for planners; checkCommand is null unless the caller named a command.
+  const explicit = values.check;
+  const noCheck = explicit !== undefined && (!explicit.trim() || explicit.trim().toLowerCase() === 'none');
   const listing = new Map();
-  const relatedTests = useLedger ? [] : [...new Set([...relFiles].flatMap(rel => findRelatedTests(root, rel, listing)))].sort();
-  // A delta read is not a new task card: skip unrelated test discovery/stack detection.
-  const { checks, missing } = useLedger && !values.check ? {checks:[],missing:relFiles.size} : findChecks(root, [...relFiles], values.check);
-  // Keep the legacy string safe to execute from the root; expose nested checks as structured records.
-  const checkCommand = !missing && checks.length === 1 && checks[0].cwd === '.' ? checks[0].command : null;
-  const checkLabel = checks.map(c => c.cwd === '.' ? c.command : `[cwd: ${c.cwd}] ${c.command}`).join('; ')
-    + (missing ? `${checks.length ? '; ' : ''}unknown for ${missing} target file(s)` : '');
+  // A delta read or explicit no-check request needs no incidental test discovery.
+  const relatedTests = useLedger || noCheck ? [] : [...new Set([...relFiles].flatMap(rel => findRelatedTests(root, rel, listing)))].sort();
+  const checkCommand = noCheck ? null : explicit ?? null;
+  const { checks, missing } = checkCommand !== null ? { checks: [{ cwd: '.', command: checkCommand }], missing: 0 }
+    : noCheck || useLedger ? { checks: [], missing: relFiles.size } : findChecks(root, [...relFiles]);
+  const checkSource = checkCommand !== null ? 'declared' : checks.length ? 'candidate' : 'none';
+  const candidates = checkSource === 'candidate' ? checks.map(c =>
+    c.cwd === '.' ? c.command : `[cwd: ${c.cwd}] ${c.command}`).join('; ') : '';
+  const checkFields = [`CHECK: ${checkCommand ?? 'none'}`];
+  if (checkSource === 'declared') checkFields.push('CHECK AUTHORITY: requires user permission');
+  else if (!noCheck && !useLedger && (candidates || missing)) checkFields.push('CHECK CANDIDATES (not authorized): ' + candidates
+    + (missing ? `${candidates ? '; ' : ''}unknown for ${missing} target file(s)` : ''));
   // The selection and overlap subtraction are the same in JSON, text and cards.
   // Immutable references/summary hints are not source-text delivery receipts.
   const selected = [], used = new Map(), summarySeen = new Set();
@@ -512,14 +520,14 @@ function main() {
     const tests = relatedTests.slice(0, Math.max(left, 0));
     const omitted = units - count;
     if (values.json) return JSON.stringify({
-      root, items:shown, coverage:evidence, write:writeScope, relatedTests:tests, checkCommand, checks, uncheckedFiles:missing, cacheHits, sourceBytes,
+      root, items:shown, coverage:evidence, write:writeScope, relatedTests:tests, checkCommand, checkSource, checks, uncheckedFiles:missing, cacheHits, sourceBytes,
       ...(omitted ? { omitted } : {}),
     });
     const output = isCard ? [
       `GOAL: ${values.goal ?? '<результат>'}`, `CWD: ${root}`,
       `FILES: ${refs.map(x=>x.requested ? x.file+':'+rangeLabel([x.requested]) : x.file).join(', ')}`,
       `WRITE: ${writeScope.join(', ') || 'none'}`, `CONTRACTS: ${values.contracts ?? '<ограничения>'}`,
-      `DO NOT: ${values.forbid ?? 'не выходить за WRITE'}`, `CHECK: ${checkLabel || '<команда>'}`,
+      `DO NOT: ${values.forbid ?? 'не выходить за WRITE'}`, ...checkFields,
       'REPORT: STATUS / CHANGED / EVIDENCE / BLOCKER',
     ] : [];
     evidence.forEach((e,i)=>{
@@ -541,7 +549,7 @@ function main() {
       if (item.ack) output.push('ACK (only if fully retained): '+item.ack);
     }
     if (tests.length) output.push('RELATED TESTS: '+tests.join(', '));
-    if (!isCard && checkLabel) output.push('CHECK: '+checkLabel);
+    if (!isCard && (!useLedger || explicit !== undefined)) output.push(...checkFields);
     if (omitted || clipped) output.push(`OMITTED: ${omitted} output records; ${clipped} symbols above --max-lines.`);
     return output.join('\n');
   });

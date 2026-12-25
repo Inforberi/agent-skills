@@ -77,6 +77,9 @@ test('stop gate asks once for fresh evidence and accepts a recorded check', t =>
   const blocked = stop();
   assert.equal(blocked.decision, 'block');
   assert.match(blocked.reason, /affected-checks\.mjs/);
+  assert.match(blocked.reason, /без разрешения на тесты не запускай/i);
+  assert.ok(blocked.reason.indexOf('Без разрешения на тесты не запускай') < blocked.reason.indexOf('affected-checks.mjs'), 'permission restriction precedes command candidates');
+  assert.match(blocked.reason, /NOT_RUN/);
   assert.deepEqual(stop(), {}, 'second stop for the same state is allowed');
   r.put('app.js', 'export const a = 3;\n');
   assert.deepEqual(stop({ stop_hook_active: true }), {});
@@ -98,7 +101,8 @@ test('stop gate asks once for fresh evidence and accepts a recorded check', t =>
 
 test('affected checks pick related tests and escalate risky paths', t => {
   const r = repo(t);
-  r.put('package.json', JSON.stringify({ name: 'web', scripts: { test: 'vitest', typecheck: 'tsc' }, devDependencies: { vitest: '1' } }));
+  r.put('package.json', JSON.stringify({ name: 'web', scripts: { test: 'node mark-test.cjs', typecheck: 'tsc' }, devDependencies: { vitest: '1' } }));
+  r.put('mark-test.cjs', "require('node:fs').writeFileSync('test-ran', 'yes')");
   r.put('src/ui.ts', 'export const x = 1;\n');
   r.put('pkg/tests/test_calc.py', 'def test_x(): pass\n');
   r.put('pkg/calc.py', 'x = 1\n');
@@ -115,7 +119,10 @@ test('affected checks pick related tests and escalate risky paths', t => {
 
   r.put('src/auth/session.ts', 'export {};\n');
   const text = r.run('affected-checks', []).stdout;
-  assert.match(text, /^FULL .*сейчас, риск: src\/auth\/session\.ts/m);
+  assert.match(text, /^FULL .*риск: src\/auth\/session\.ts/m);
+  assert.match(text, /Кандидаты; запуск только в разрешённом объёме/);
+  assert.doesNotMatch(text, /сейчас, риск/);
+  assert.equal(existsSync(join(r.dir, 'test-ran')), false, 'only recommends existing checks; executes none');
 
   r.git('stash', '-u');
   r.put('docs/guide.md', 'x\n');
