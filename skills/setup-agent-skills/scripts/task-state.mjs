@@ -7,6 +7,8 @@ import { parseArgs } from 'node:util';
 import { spawnSync } from 'node:child_process';
 import { fingerprint, gitRoot, hashFile, readAgentJson, writeAgentJson } from './worktree.mjs';
 
+import { inspectFact, storeFact } from './task-facts.mjs';
+
 const digest = value => createHash('sha256').update(value).digest('hex');
 const receipt = record => digest(JSON.stringify(record)).slice(0, 24);
 const taskOK = id => typeof id === 'string' && /^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$/.test(id);
@@ -99,7 +101,7 @@ function normalizedInputs(root, paths) {
   }))].sort();
 }
 
-export function recoverTask(root, input, branch, full = false, field = null) {
+function activeTask(root, input, branch) {
   const key = sessionKey(input), child = childKey(input);
   if ((input.agent_id != null || input.agentId != null) && !child) return null;
   const task = input.task_id ?? input.taskId ?? (key && readRecord(root, bindingName(key))?.task);
@@ -108,16 +110,31 @@ export function recoverTask(root, input, branch, full = false, field = null) {
   // V1 stored no owner. Only an explicit root task or an existing root binding may read it.
   if (!record && child === null && !lstatSync(join(root,'.agent',scopedName(task,branch,child)),{throwIfNoEntry:false})) record = readRecord(root, checkpointName(task));
   if (!record || record.task !== task || record.root !== root || record.branch !== branch || record.done !== false) return null;
-  let summary;
-  if (record.version === 1 && child === null && typeof record.summary === 'string') {
-    summary = 'INCOMPLETE: legacy v1; исходные ограничения могли быть обрезаны.' +
-      (field ? ' Нет полей v2; используй явный load.' : '\n' + record.summary.slice(0,1200));
-  } else if (record.version === 2 && record.child === child && typeof record.owner === 'string' &&
-    fieldsOK(record.fields)) {
-    summary = field ? (record.fields[field] || ('INCOMPLETE: поле '+field+' отсутствует.')) : preview(record.fields,full);
-  } else return null;
+  const legacy=record.version===1 && child===null && typeof record.summary==='string';
+  if (!legacy && !(record.version===2 && record.child===child && typeof record.owner==='string' && fieldsOK(record.fields))) return null;
   const parent = child && readRecord(root,scopedName(task,branch,null));
   if (parent?.done) return null;
+  return {record,parent,child,task,legacy};
+}
+
+export function recoverTask(root, input, branch, full = false, field = null, fact = null) {
+  const active=activeTask(root,input,branch);
+  if(!active) return null;
+  const {record,parent,child,task,legacy}=active;
+  if (fact) {
+    if(legacy) return null;
+    const value=inspectFact(root,record,fact,parent ? receipt(parent) : null,normalizedInputs);
+    return value ? JSON.stringify(value) : null;
+  }
+  if (field==='facts') return JSON.stringify({ids:legacy ? [] : (record.facts??[]).map(f=>f.id).sort(),sourceTextDelivered:false});
+  let summary;
+  if (legacy) {
+    summary = 'INCOMPLETE: legacy v1; исходные ограничения могли быть обрезаны.' +
+      (field ? ' Нет полей v2; используй явный load.' : '\n' + record.summary.slice(0,1200));
+  } else {
+    summary = field ? (record.fields[field] || ('INCOMPLETE: поле '+field+' отсутствует.')) : preview(record.fields,full);
+    if(!field && record.facts?.length) summary+='\nFACTS: '+record.facts.length+'; load --field facts для списка, --fact ID для проверки входов выбранного вывода.';
+  }
   let fresh = false;
   try {
     fresh = Boolean(!record.changedScope && (!child || record.parent === (parent ? receipt(parent) : null)) && record.print && record.revision && record.revision === revision(root) &&
@@ -129,11 +146,12 @@ export function recoverTask(root, input, branch, full = false, field = null) {
 
 function main() {
   const { values, positionals: [action, ...extra] } = parseArgs({ allowPositionals: true, options: {
-    field:{type:'string'}, 'if-receipt':{type:'string'}, full:{type:'boolean'}, takeover:{type:'boolean'}, task: { type: 'string' }, session: { type: 'string' }, agent: { type: 'string' }, input: {type:'string',multiple:true},
+    field:{type:'string'}, fact:{type:'string'}, 'if-receipt':{type:'string'}, full:{type:'boolean'}, takeover:{type:'boolean'}, task: { type: 'string' }, session: { type: 'string' }, agent: { type: 'string' }, input: {type:'string',multiple:true},
   } });
   if (!['save','patch','load'].includes(action) || extra.length || !taskOK(values.task) || (action !== 'load' && (values.full || values.field)) ||
-      (values.field && (values.full || !Object.keys(labels).includes(values.field))) || (action === 'load' && (values.takeover || values['if-receipt'])))
-    throw new Error('Usage: task-state.mjs save|patch|load --task KEY [--full | --field KEY (load)] [--if-receipt ID / --takeover (write)] [--session ID [--agent ID]] [--input RELFILE ...]; save reads notes from stdin');
+      (values.field && (values.full || (!Object.keys(labels).includes(values.field) && values.field!=='facts'))) ||
+      (values.fact!==undefined && (!taskOK(values.fact) || action==='save' || values.full || values.field || (action==='load' && values.input))) || (action === 'load' && (values.takeover || values['if-receipt'])))
+    throw new Error('Usage: task-state.mjs save|patch|load --task KEY [--full | --field KEY (load)] [--fact ID (patch: JSON stdin; load: JSON result)] [--if-receipt ID / --takeover (write)] [--session ID [--agent ID]] [--input RELFILE ...]; save reads notes from stdin');
   const root = gitRoot(process.cwd()) ?? realpathSync(process.cwd());
   const branchRes = spawnSync('git', ['branch', '--show-current'], { cwd: root, encoding: 'utf8', timeout: 5000 });
   const branch = branchRes.status === 0 ? branchRes.stdout.trim() : '';
@@ -162,29 +180,39 @@ function main() {
         throw new Error('Anonymous update requires --if-receipt ID from load, or an agreed --takeover');
       const patch = action === 'patch';
       if (patch && (previous?.version !== 2 || previous.done || !fieldsOK(previous.fields))) throw new Error('Patch requires an active v2 checkpoint');
-      const incoming = fieldsOf(raw);
-      const closing = /^STATUS:\s*done\b/im.test(raw);
-      if (!patch && previous?.version === 2 && !previous.done && !closing) {
-        const dropped = required.filter(k=>previous.fields?.[k] && !incoming[k]);
-        if (dropped.length) throw new Error('INCOMPLETE: would drop '+dropped.join(', ')+'; use patch, or explicitly set fields to none');
-      }
-      const fields = patch ? {...previous.fields,...incoming} : incoming;
-      if (Buffer.byteLength(Object.values(fields).join('\n')) > 32768) throw new Error('Checkpoint exceeds 32768 bytes; provide concise fields and references');
-      if (patch && values.input && !incoming.checks) throw new Error('Rebinding input evidence requires an explicit CHECK (or CHECK: unknown)');
-      const keepEvidence = patch && !incoming.checks;
-      const scopeChanged = ['goal','constraints','decisions'].some(k=>incoming[k] && incoming[k] !== previous?.fields[k]);
       const parent = child && readRecord(root,scopedName(values.task,branch,null));
       if (parent?.done) throw new Error('Parent task is closed');
-      const scopedInputs = patch && !values.input ? previous.inputs : inputs;
-      const record = { version:2, task:values.task, root, branch, child, owner, fields, done:closing, inputs:scopedInputs,
-        changedScope: Boolean(keepEvidence && (scopeChanged || previous.changedScope)),
-        parent:keepEvidence ? previous.parent : (parent ? receipt(parent) : null),
-        revision:keepEvidence ? previous.revision : revision(root),
-        print:keepEvidence ? previous.print : inputsPrint(root,scopedInputs) };
+      let record;
+      if (values.fact) {
+        if(previous.root!==root || previous.branch!==branch || previous.task!==values.task || previous.child!==child)
+          throw new Error('Fact requires the active worktree and task scope');
+        record=storeFact(root,previous,values.fact,raw,inputs,parent ? receipt(parent) : null);
+        record.owner=owner;
+      } else {
+        const incoming = fieldsOf(raw);
+        const closing = /^STATUS:\s*done\b/im.test(raw);
+        if (!patch && previous?.version === 2 && !previous.done && !closing) {
+          const dropped = required.filter(k=>previous.fields?.[k] && !incoming[k]);
+          if (dropped.length) throw new Error('INCOMPLETE: would drop '+dropped.join(', ')+'; use patch, or explicitly set fields to none');
+        }
+        const fields = patch ? {...previous.fields,...incoming} : incoming;
+        if (Buffer.byteLength(Object.values(fields).join('\n')) > 32768) throw new Error('Checkpoint exceeds 32768 bytes; provide concise fields and references');
+        if (patch && values.input && !incoming.checks) throw new Error('Rebinding input evidence requires an explicit CHECK (or CHECK: unknown)');
+        const keepEvidence = patch && !incoming.checks;
+        const scopeChanged = ['goal','constraints','decisions'].some(k=>incoming[k] && incoming[k] !== previous?.fields[k]);
+        const scopedInputs = patch && !values.input ? previous.inputs : inputs;
+        record = { version:2, task:values.task, root, branch, child, owner, fields, done:closing, inputs:scopedInputs,
+          changedScope: Boolean(keepEvidence && (scopeChanged || previous.changedScope)),
+          parent:keepEvidence ? previous.parent : (parent ? receipt(parent) : null),
+          revision:keepEvidence ? previous.revision : revision(root),
+          print:keepEvidence ? previous.print : inputsPrint(root,scopedInputs) };
+        if (previous?.version===2 && !previous.done && !closing && previous.facts) record.facts=previous.facts;
+      }
+      if (Buffer.byteLength(JSON.stringify(record,null,2)) + 1 > 256*1024) throw new Error('Checkpoint exceeds read limit; shorten notes or facts');
       writeAgentJson(root, name, record);
     } finally { rmdirSync(lock); }
   } else {
-    const recovered = recoverTask(root, input, branch, values.full, values.field);
+    const recovered = recoverTask(root, input, branch, values.full, values.field, values.fact);
     if (!recovered) { console.error('UNKNOWN: no matching active checkpoint in this worktree and branch'); process.exitCode = 2; return; }
     console.log(recovered);
   }

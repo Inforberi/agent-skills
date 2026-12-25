@@ -173,7 +173,7 @@ test('no telemetry is unknown; true zero survives; partial totals stay separate'
   assert.equal(no.readCoverage.missingExtent,1);
   assert.equal(no.readCoverage.observedResultBytes,null);
   const turn = usage => ({type:'turn.completed',usage});
-  const partial=run([turn({input_tokens:10,cached_input_tokens:0,output_tokens:2}),turn({input_tokens:0,output_tokens:0})]);
+  const partial=run([turn({input_tokens:10,cached_input_tokens:0,output_tokens:2}),{type:'turn.started'},turn({input_tokens:0,output_tokens:0})]);
   assert.deepEqual(partial.tokens,{input:10,cached:null,uncached:null,output:2,toolCalls:0});
   assert.deepEqual(partial.knownSubtotal,{input:10,cached:0,uncached:10,output:2});
   const interrupted=run([turn({input_tokens:10,cached_input_tokens:0,output_tokens:2}),{type:'turn.started'}]);

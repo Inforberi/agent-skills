@@ -1,6 +1,6 @@
 import { installPlan } from './install-plan.mjs';
 import { filePackage, namedRepair } from './package-scope.mjs';
-import { domainProfile, domainProfiles, explicitOperation, routeEntry } from './domain-router.mjs';
+import { domainProfile, domainProfiles, explicitOperation, reviewCoverage, routeEntry } from './domain-router.mjs';
 import { originalityRequest } from './originality.mjs';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
@@ -408,6 +408,35 @@ const impactLookup = /^(?:(?:please|пожалуйста) )?(?:найди|пок
 const caseEdit = /^(?:convert|change|преобразуй|переведи|приведи) .{0,80}(?:to (?:upper|lower)case|(?:в|к) (?:верхн|нижн|строчн|заглавн)[а-яё]* (?:регистр|букв))/iu;
 const unitConversion = /^(?:сколько |how many )(?:грамм|килограмм|метр|сантиметр|миллиметр|литр|миллилитр|час|минут|секунд|grams?|kilograms?|meters?|centimeters?|hours?|minutes?|seconds?)[\p{L}]* (?:в|in|are in) .{0,48}(?:грамм|метр|литр|час|минут|секунд|grams?|meters?|liters?|hours?|minutes?|seconds?)[\p{L}]*[?!. ]*$/iu;
 const tinyArithmetic = /^(?:(?:сколько (?:будет|получится)|what(?:'s| is)|calculate|посчитай) )?[-+]?\d+(?:[.,]\d+)?(?:\s*[-+*/×÷]\s*[-+]?\d+(?:[.,]\d+)?)+[?!., ]*$/iu;
+// A delegation workflow starts from a real card. The fields describe routing
+// shape, not authorization for their commands, paths or contents.
+function executorCard(text) {
+  if (!/^(?:GOAL:\s|(?:выполни|execute) (?:эту |this |the )?(?:карточку поручения|task card)[^\n]{0,80}\n+GOAL:\s)/iu.test(text)) return null;
+  const get = label => new RegExp('^' + label + ': ([^\n]+)', 'imu').exec(text)?.[1]?.trim();
+  const goal = get('GOAL'), cwd = get('CWD'), read = get('(?:READ|FILES)'), write = get('WRITE'), check = get('CHECK');
+  if (![goal,cwd,read,write,check].every(Boolean)) return null;
+  if ([goal,cwd,read,write,check].some(v => /^<[^>]+>$/u.test(v))) return null;
+  return { goal, readOnly: /^(?:none|нет|—)$/iu.test(write) };
+}
+
+function codeOperation(first, clauses) {
+  // Diagnosis without an edit request is read-only routing. A later positive
+  // request to repair the defect takes precedence.
+  const diagnostic = /^(?:(?:нужно|надо|требуется|please|we need to) )?(?:найди (?:причину|ошибку)|выясни|диагностируй|установи причину|почему|из-за чего|откуда|объясни|проанализир(?:уй|овать)|разберись,? почему|провер(?:ь|ить)|сопостав(?:ь|ить)|свер(?:ь|ить)|diagnose|find (?:the cause|the bug)|why|explain|investigate|verify|inspect|check|trace|compare)(?:\s|$)/iu;
+  const edit = /(?:^|(?:\b(?:then|and)\b|и|затем) )(?:(?:please|пожалуйста) )?(?:исправь|почини|поправь|измени|добавь|реализуй|оптимизируй|обнови|перепиши|fix|patch|change|update|implement|add|optimi[sz]e|repair|rewrite)(?![\p{L}\p{N}_])/iu;
+  const sourceInspect = /^(?:како[йяе] (?:реквизит|поле|регистр|измерение)|проверь (?:актуальн[а-яё]* )?(?:xml|метаданн)|which (?:field|attribute|register)|inspect (?:the )?(?:xml|metadata))/iu;
+  return (clauses.some(c => diagnostic.test(c)) || sourceInspect.test(first)) && !clauses.some(c => edit.test(c)) ? 'diagnose' : null;
+}
+
+function onecReference(text) {
+  const match = /(?:запрос|скд|срезпоследних|схем[а-яё]* компоновк|набор данных|группировк|виртуальн[а-яё]* таблиц|остат[а-яё]*|измерени[а-яё]*|оборот[а-яё]*|query|dataset)/iu.test(text) ? 'queries'
+    : /(?:расширени|БСП|перехват|фоновые задания|(?:background|scheduled) job|extension)/iu.test(text) ? 'architecture'
+    : /(?:проведени|движени[а-яё]* документ|posting|register movement)/iu.test(text) ? 'posting'
+    : /(?:RLS|права доступа|прав[а-яё]* рол|диагностик|конфигуратор|compile|permissions)/iu.test(text) ? 'checks'
+    : null;
+  return match && { owner: 'onec-development', path: 'skills/onec-development/references/' + match + '.md' };
+}
+
 // Universal routing is opt-in. Unlike legacy --query, ambient stack hints cannot turn an
 // unrelated request into project work. Hints are editable, bilingual and never run tools.
 function classifyTask(text, requested, changedKeys) {
@@ -427,13 +456,26 @@ function classifyTask(text, requested, changedKeys) {
     return classifyTask('(explicit intent)', requested, changedKeys);
   }
   const clean = requestText(normal).replace(/^(?:(?:could|can|would) you (?:please )?|(?:можешь|можете) (?:пожалуйста )?|(?:please|пожалуйста)[:,]?\s+)/iu, '').trim();
-  const entry = routeEntry(clean);
+  const card = !requested && executorCard(clean);
+  // Only the goal is routing evidence; do not infer skills from READ/WRITE paths,
+  // CHECK commands or forbidden examples in the rest of the card.
+  const entry = routeEntry(card ? card.goal : clean);
   // A later deliverable isn't part of the current routing step.
   const positiveClauses = t => t.replace(/\s+(?:without|без) (?!макета(?:\s|$)|(?:a |the )?(?:mockup|design)(?:\s|$))[^,;.!?\n]*/giu, ' ').split(/\s*(?:[,;!?\n]|\.\s+|\s(?:but|а|но)\s|\s(?:and|и)\s(?=не\s|do not\s|don't\s|never\s|without\s))\s*/iu)
     .filter(clause => clause && !new RegExp(hints.negatedStart, 'iu').test(clause));
   const creativeText = !['direct', 'setup'].includes(requested) && !entry.needsClarification && !entry.setup && !entry.review
     ? originalityRequest(entry.firstStep) : null;
   const clauses = positiveClauses(creativeText ?? entry.firstStep);
+  // A prior problem statement may supply the actual technical object for a
+  // follow-up diagnosis. Require source-oriented evidence, not the domain
+  // name alone (e.g. comparing 1C products is not software maintenance).
+  const onecTechnical = word('(?:запрос[а-яё]*|реквизит[а-яё]*|метаданн[а-яё]*|регистр[а-яё]*|набор данных|схем[а-яё]* компоновк[а-яё]*|обработчик[а-яё]*|модул[а-яё]*|выгрузк[а-яё]* конфигурац[а-яё]*|процедур[а-яё]*|виртуальн[а-яё]* таблиц[а-яё]*|СКД|query|metadata|register|dataset|handler|module)(?![\\p{L}\\p{N}_])');
+  const onecContext = clauses.join(' ');
+  const onecSeen = word(hints.onec.marker).test(onecContext);
+  const onecSubject = onecSeen && onecTechnical.test(onecContext);
+  const sourceInspect = /^(?:(?:нужно|надо|требуется|please|we need to) )?(?:(?:провер(?:ь|ить)|проанализир(?:уй|овать)|сопостав(?:ь|ить)|свер(?:ь|ить)|проследи|объясни|inspect|analy[sz]e|verify|trace|compare|explain))(?:\s|$)/iu;
+  const sourceQuestion = /^(?:как (?:в|из|на|формир[а-яё]*|заполня[а-яё]*|получа[а-яё]*|вычисл[а-яё]*)|где (?:в|из)|из-за чего|откуда|почему)(?:\s|$)/iu;
+  const onecQuestion = /^(?:(?:почему|откуда)(?:\s|$)|найди (?:причину|источник ошибки|реализаци|место ошибки|ошибку|запрос|модул|обработчик)|объясни (?:запрос|параметр|обработчик)|выясни причину|проверь (?:актуальн[а-яё]* )?(?:xml|метаданн)|како[йяе] (?:реквизит|поле|регистр|измерение)|why(?:\s|$)|find (?:the cause|source of the error|the implementation|the handler)|explain (?:the )?query|inspect (?:the )?(?:xml|metadata)|which (?:field|attribute|register))/iu;
   const first = clauses[0] ?? '';
   if (!entry.review && first && first !== entry.firstStep) {
     const current = routeEntry(first);
@@ -464,9 +506,9 @@ function classifyTask(text, requested, changedKeys) {
   let fileScoped = false, packageScope = null, localKeys = [];
   let probes = 0;
   const exists = parts => ++probes <= 4 && regularTaskFile(parts);
-  let chosen = requested && modes.get(requested);
-  const clarify = !requested && entry.needsClarification;
-  const specific = !requested && !clarify && explicitOperation(first, clauses.join(' '), entry.firstStep);
+  let chosen = card ? code : requested && modes.get(requested);
+  const clarify = !requested && !card && entry.needsClarification;
+  const specific = !requested && !card && !clarify && explicitOperation(first, clauses.join(' '), entry.firstStep);
   let profile = null, onec = false;
   if (specific) {
     chosen = modes.get(specific.intent);
@@ -488,12 +530,14 @@ function classifyTask(text, requested, changedKeys) {
   // Explicit prose artifacts win over words in their subject (an article about code
   // is not a request to edit code). Structured data/files and UI microcopy retain
   // their artifact workflows; writing can support a later step if actually needed.
-  const structuredArtifact = /(?:\.(?:csv|xlsx?|docx?|pptx?|pdf|ods|odt)(?![\p{L}\p{N}])|(?:from|using|из|на основе|по данным)\s+(?:the\s+)?(?:csv|spreadsheet|таблиц|выгрузк|датасет)|(?:в формате|as (?:a )?)\s*(?:pdf|docx|xlsx)|внешн[а-я]* отч[её]т)/iu.test(entry.firstStep);
+  const structuredArtifact = /(?:(?:отч[её]т|таблиц[а-яё]*|выгрузк[а-яё]*) (?:в )?(?:xlsx|csv|pdf|docx)\b|\.(?:csv|xlsx?|docx?|pptx?|pdf|ods|odt)(?![\p{L}\p{N}])|(?:from|using|из|на основе|по данным)\s+(?:the\s+)?(?:csv|spreadsheet|таблиц|выгрузк|датасет)|(?:в формате|as (?:a )?)\s*(?:pdf|docx|xlsx)|внешн[а-я]* отч[её]т)/iu.test(entry.firstStep);
+  const explicitTextOutput = /(?:только текст(?:ом)?|(?:текст|текстом) (?:[а-яё]+ ){0,2}отч[её]та|отч[её]т текстом|(?:report|summary) (?:in|as) (?:plain )?text|text of the report|(?:без|не создавай) файл[а-яё]*|without (?:creating )?a file)/iu.test(entry.firstStep);
+  const explicitFileOutput = /(?:в формате|сохрани(?:ть)? (?:в |как )?|верни (?:в |как )?|as (?:a )?|save as |export (?:as|to) )(?:pdf|docx|xlsx|csv|pptx)\b/iu.test(entry.firstStep);
   const interfaceCopy = /^(?:(?:please|пожалуйста)\s+)?(?:напиши|перепиши|отредактируй|улучши|создай|write|rewrite|edit|improve|create)\s+(?:(?:коротк[а-я]*|понятн[а-я]*|нов[а-я]*|ещ[её]|мне|a|the|short|clear|new|concise)\s+)*(?:текст[а-я]* (?:в интерфейсе|кнопок|для кноп[а-я]*|ошибок|в форм[еах])|ui copy|button labels?|microcopy|interface copy)/iu.test(first);
   const uiMotion = !direct && !textOnly && !interfaceCopy && requestsUiMotion(first);
   if (!chosen && !direct && !interfaceCopy) {
     profile = domainProfile(first, 'writing');
-    if (profile && structuredArtifact) { chosen = modes.get('document'); profile = null; }
+    if (profile && structuredArtifact && (!explicitTextOutput || explicitFileOutput)) { chosen = modes.get('document'); profile = null; }
     else if (profile) chosen = modes.get('writing');
   }
   if (!chosen && interfaceCopy) {
@@ -507,7 +551,7 @@ function classifyTask(text, requested, changedKeys) {
     if (profile) chosen = modes.get(profile.intent);
   }
   if (!chosen && !direct && !textOnly) {
-    for (const clause of clauses) {
+    for (const [clauseIndex, clause] of clauses.entries()) {
       // Prefer the first requested artifact: "image of a website" vs "website for images".
       const candidates = hints.intents.flatMap(rule => {
         const phrase = rule.phrases && word(rule.phrases).exec(clause);
@@ -523,9 +567,17 @@ function classifyTask(text, requested, changedKeys) {
       });
       // A software artifact still wins when the product happens to be about travel,
       // finance or health. 1C is also a business product; the brand isn't code intent.
-      const onecMarker = word(hints.onec.marker).test(clause) || /\.bsl(?![\p{L}\p{N}_])/iu.test(clause);
-      const onecTask = onecMarker && word(hints.onec.action).test(clause)
-        && (word(hints.onec.artifact).test(clause) || /\.bsl(?![\p{L}\p{N}_])/iu.test(clause));
+      const onecMarker = onecSeen || /\.bsl(?![\p{L}\p{N}_])/iu.test(clause);
+      const onecTask = (onecMarker && word(hints.onec.action).test(clause)
+        && (word(hints.onec.artifact).test(clause) || /\.bsl(?![\p{L}\p{N}_])/iu.test(clause)))
+        || (onecSubject && (onecQuestion.test(clause)
+          || (sourceQuestion.test(clause) && onecTechnical.test(clause))
+          || (sourceInspect.test(clause) && (onecTechnical.test(clause)
+            // "Check, how in this report ..." joins an imperative and its
+            // subordinate question, not an earlier unrelated deliverable.
+            || (sourceInspect.exec(clause)?.[0].trim() === clause.trim()
+              && sourceQuestion.test(clauses[clauseIndex + 1] ?? '')
+              && onecTechnical.test(clauses[clauseIndex + 1] ?? ''))))));
       if (onecTask) {
         candidates.push({ rule: code, at: 0 });
       }
@@ -562,12 +614,14 @@ function classifyTask(text, requested, changedKeys) {
     else packageScope = namedRepair(first);
   }
   const keys = [...(interview && chosen.id === 'general' ? ['task:grill'] : (chosen.key ? [chosen.key] : [])), ...localKeys];
-  if (scout && chosen.id === 'code') keys.push('task:scout');
+  if (card) keys.push('task:execute');
+  if (!card && scout && chosen.id === 'code') keys.push('task:scout');
   if (packageScope?.primary && !keys.includes(packageScope.primary)) keys.push(packageScope.primary);
   if (chosen.id === 'code' && uiMotion) profile = motionProfile;
   if (chosen.id === 'code' && (uiMotion || interfaceCopy || clauses.some(c => word(chosen.uiTarget).test(c)))) keys.push('concern:ui');
   if (chosen.id === 'code' && (onec || (requested && word(hints.onec.marker).test(first)))) keys.push('lang:1c');
-  if (chosen.id === 'code' && entry.review) keys.push('task:review');
+  if (chosen.id === 'code' && entry.review && !card) keys.push('task:review');
+  if (keys.includes('lang:1c') && !profile && !card) profile = onecReference(clauses.join(' '));
   if (creativeText !== null) keys.push('task:creative-originality');
   const positiveQuery = clauses.join('; ').toLowerCase();
   if (chosen.id === 'code' && !entry.remoteReview && !packageScope && !fileScoped) {
@@ -584,10 +638,13 @@ function classifyTask(text, requested, changedKeys) {
   const isolatedStack = fileScoped || onec;
   const decision = (chosen.id !== 'direct' || creativeText !== null) ? 'profile'
     : (!clarify && (requested === 'direct' || specific?.intent === 'direct' || direct || tinyArithmetic.test(clean) || caseEdit.test(clean) || unitConversion.test(clean))) ? 'direct_confirmed' : 'unknown_or_abstain';
-  const reviewScope = chosen.id === 'code' ? entry.scope : null;
-  const reason = requested ? 'explicit_intent' : specific ? specific.reason : clarify ? 'missing_deliverable' : decision === 'unknown_or_abstain' ? 'no_match'
+  const reviewScope = chosen.id === 'code' && !card ? entry.scope : null;
+  const coverage = reviewCoverage(positiveQuery, reviewScope);
+  const diagnostic = chosen.id === 'code' && !card && !reviewScope && !scout && codeOperation(first, clauses);
+  if (coverage === 'exhaustive') profile = { owner: 'code-review', path: 'skills/code-review/references/coverage.md' };
+  const reason = requested ? 'explicit_intent' : card ? 'delegation_card' : specific ? specific.reason : clarify ? 'missing_deliverable' : decision === 'unknown_or_abstain' ? 'no_match'
     : interview ? 'decision_interview' : scout ? 'trace_consumers' : reviewScope ? 'review_target' : decision === 'profile' ? 'requested_artifact' : 'direct_operation';
-  return { intent: chosen.id, decision, reason, operation: specific?.operation, output: specific?.output, reviewScope, useProjectContext: chosen.id === 'code' && !entry.remoteReview, keys, positiveQuery, workflow, contextLevel, isolatedStack, packageScope,
+  return { intent: chosen.id, decision, reason, operation: card ? 'execute_card' : diagnostic || specific?.operation, output: card ? 'scoped_report' : diagnostic ? 'findings' : specific?.output, readOnly: card?.readOnly || Boolean(diagnostic), reviewScope, coverage, useProjectContext: chosen.id === 'code' && !entry.remoteReview, keys, positiveQuery, workflow, contextLevel, isolatedStack, packageScope,
     profile, clarification: clarify ? entry.question : null, advisoryOnly: advisoryOnly && chosen.id === 'image' };
 }
 
@@ -656,7 +713,7 @@ function routeSkills(approved, args, values) {
       // A software request about image handling is not an image-generation request.
       if (task?.intent === 'code' && rule.key === 'task:build-from-design'
           && !/(?:по (?:этому |готовому |исходному )?(?:макету|скрин|дизайну)|сверста[йть].{0,55}(?:макет|figma)|макет.{0,45}в (?:код|html|jsx)|(?:implement|build|code|convert|translate|match|reproduce) .{0,60}(?:figma (?:mockup|design|screen|frame)|(?:mockup|design|screen) (?:in code )?from .{0,25}figma|(?:mockup|figma) (?:in)?to (?:code|html|jsx))|from .{0,30}(?:screenshot|mockup)|mockup to code)/iu.test(queryText)) continue;
-      if (task && rule.key === 'task:grill') continue; // An interview, not a rhetorical “roast” of code.
+      if (task && ['task:grill','task:execute'].includes(rule.key)) continue; // An interview, not a rhetorical “roast” of code.
       if (task?.intent === 'code' && rule.key === 'task:visual-assets') continue;
       // In task mode the bundled UI reference covers motion. Don't suggest unrelated
       // external tools for an animation keyword; explicit keys/legacy --query still work.
@@ -823,7 +880,7 @@ function routeSkills(approved, args, values) {
   // Capabilities are requirements to check on the host. This router never claims
   // a tool exists, a file was read, or a recommendation authorizes an action.
   const shape = task && ({
-    code: [task.reviewScope ? 'review' : task.keys.includes('task:scout') ? 'trace' : 'edit', task.reviewScope || task.keys.includes('task:scout') ? 'findings' : 'code_change', task.useProjectContext ? (task.reviewScope || task.keys.includes('task:scout') ? 'project_read' : 'project_edit') : 'source_read'],
+    code: [task.reviewScope ? 'review' : task.keys.includes('task:scout') ? 'trace' : 'edit', task.reviewScope || task.keys.includes('task:scout') ? 'findings' : 'code_change', task.useProjectContext ? (task.readOnly || task.reviewScope || task.keys.includes('task:scout') ? 'project_read' : 'project_edit') : 'source_read'],
     research: ['verify', 'sourced_answer', 'source_read'], image: task.advisoryOnly ? ['draft','prompt','text'] : ['create_or_edit','image','image_tool'],
     document: ['transform','document_or_data','artifact_io'], '3d': ['model_or_measure','geometry','geometry_tool'],
     setup: ['configure','project_setup','project_write'], design: ['design','design_artifact','design_surface'],
@@ -842,7 +899,7 @@ function routeSkills(approved, args, values) {
       operation: task.operation ?? shape[0], output: task.output ?? shape[1], domain: p?.id ?? task.intent,
       // Unknown risk must never silently become "low".
       risk: task.contextLevel === 'extended' ? 'elevated' : 'not_assessed',
-      capabilityNeeded: shape[2], ...(task.reviewScope ? { reviewScope: task.reviewScope } : {}),
+      capabilityNeeded: shape[2], ...(task.reviewScope ? { reviewScope: task.reviewScope, coverage: task.coverage } : {}),
       optionalExternal, delta: { reuse: [...loaded].filter(n => active.has(n)), inactive: [...loaded].filter(n => !active.has(n)) }, useProjectContext: task.useProjectContext, profileRefs,
       needsClarification: Boolean(task.clarification), ...(task.clarification ? { clarificationQuestion: task.clarification } : {}),
       ...(task.contextLevel ? { contextLevel: task.contextLevel } : {}),

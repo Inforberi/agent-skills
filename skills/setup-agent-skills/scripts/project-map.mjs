@@ -1,10 +1,11 @@
 // Project memory helpers.
 //   check            — verify .agent/map.md entries: path exists and is unchanged since its recorded commit.
 //   archive <name>   — validate a finished openspec/changes/<name> (tasks done, deltas merged) and move it to the archive.
-//   symbols [paths]  — ranked definitions (repo-map style) fitted to a token budget, for orientation without reading files.
+//   symbols [paths]  — ranked definition hints fitted to a token budget.
+//   search [paths] --query TEXT [--page-size N] [--cursor TOKEN] — compact literal UTF-8 line references, no source bodies; Git inventory only.
 import { spawnSync } from 'node:child_process';
-import { lstatSync, realpathSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync } from 'node:fs';
-import { relative, dirname, join, resolve } from 'node:path';
+import { closeSync, fstatSync, lstatSync, realpathSync, existsSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, renameSync } from 'node:fs';
+import { relative, dirname, isAbsolute, join, resolve, sep } from 'node:path';
 import { parseArgs } from 'node:util';
 import { createHash } from 'node:crypto';
 import { readIndex, writeIndex } from './index-cache.mjs';
@@ -182,24 +183,53 @@ function indexText(text, patterns) {
 }
 function inventory(root, scopes) {
   const args = ['--', ...(scopes.length ? scopes : ['.'])];
-  const query = command => {
-    const out = git(root, ['--literal-pathspecs', ...command, ...args]);
-    if (out === null) throw new Error('Git inventory failed or exceeded its limit; narrow the scope.');
-    return out.split('\0').filter(Boolean);
+  // Git -z returns raw filename bytes. Lossy UTF-8 conversion of the entire
+  // result can collapse an invalid name and a valid literal U+FFFD name onto
+  // one path, falsely turning incomplete search into a complete no-match.
+  function* query(command) {
+    const result = spawnSync('git', ['--literal-pathspecs', ...command, ...args],
+      { ...options, cwd:root, encoding:null });
+    if (result.status !== 0 || !Buffer.isBuffer(result.stdout)) throw new Error('Git inventory failed or exceeded its limit; narrow the scope.');
+    const out=result.stdout;
+    for (let start=0; start<out.length;) {
+      const end=out.indexOf(0,start);
+      if (end < 0 || end === start) throw new Error('Malformed Git inventory record');
+      yield out.subarray(start,end);
+      start=end+1;
+    }
+  }
+  const tracked = new Map(), dirty = new Set(), invalidPaths = new Set();
+  const decoder = new TextDecoder('utf-8',{fatal:true,ignoreBOM:true});
+  const pathName = bytes => {
+    if (!bytes.length) throw new Error('Malformed Git inventory path');
+    try { return decoder.decode(bytes); }
+    catch {
+      // Only a deduplicated count (and opaque inventory ID for the cursor) is
+      // exposed. Never use a replacement-decoded path for a filesystem read.
+      invalidPaths.add(bytes.toString('hex'));
+      return null;
+    }
   };
-  const tracked = new Map(), dirty = new Set();
   for (const row of query(['ls-files', '-v', '--stage', '-z'])) {
-    const tab = row.indexOf('\t'), path = row.slice(tab + 1);
+    const tab = row.indexOf(9);
+    if (tab < 0) throw new Error('Malformed Git index inventory record');
+    const path = pathName(row.subarray(tab+1));
+    if (path === null) continue;
     // Don't fast-path skip-worktree, assume-unchanged or conflicted index entries.
-    const oid = /^H 100(?:644|755) ([0-9a-f]+) 0$/.exec(row.slice(0, tab))?.[1];
+    const oid = /^H 100(?:644|755) ([0-9a-f]+) 0$/.exec(row.subarray(0,tab).toString('ascii'))?.[1];
     tracked.set(path, oid);
   }
-  for (const row of query(['status', '--porcelain=v1', '-z', '--no-renames', '--untracked-files=all'])) dirty.add(row.slice(3));
-  return { tracked, dirty, paths: new Set([...tracked.keys(), ...dirty]) };
+  for (const row of query(['status', '--porcelain=v1', '-z', '--no-renames', '--untracked-files=all'])) {
+    if (row.length < 4 || row[2] !== 32) throw new Error('Malformed Git status inventory record');
+    const path = pathName(row.subarray(3));
+    if (path !== null) dirty.add(path);
+  }
+  return { tracked, dirty, paths: new Set([...tracked.keys(), ...dirty]),
+    invalidNames: invalidPaths.size, invalidPathId: createHash('sha256').update(JSON.stringify([...invalidPaths].sort())).digest('hex') };
 }
 
 export function symbols(root, scopes = [], { budget = 1000, focus = [] } = {}) {
-  const { tracked, dirty, paths } = inventory(root, scopes);
+  const { tracked, dirty, paths, invalidNames } = inventory(root, scopes);
   const candidates = [...paths].filter(path => !excluded.test(path));
   const focused = path => focus.some(scope => prefixOf(scope, path));
   const neighbors = new Set(focus.map(dirname));
@@ -208,7 +238,7 @@ export function symbols(root, scopes = [], { budget = 1000, focus = [] } = {}) {
   const relevant = candidates.filter(path => !focus.length || focused(path) || neighbors.has(dirname(path)));
   relevant.sort((a,b) => priority(b) - priority(a) || a.localeCompare(b));
   const files = relevant.slice(0, maxFiles), parsed = [];
-  const coverage = { excluded: paths.size - candidates.length, outsideFocus: candidates.length - relevant.length,
+  const coverage = { excluded: paths.size - candidates.length, outsideFocus: candidates.length - relevant.length, invalidNames,
     fileLimit: relevant.length - files.length, byteLimit: 0, unavailable: 0, pathOnly: 0, unsupported: 0, noDeclarations: 0, partialSymbols: 0 };
   const cache = readIndex(root, 'project-map.json', 1);
   let changed = false, remaining = scanBytes, cacheHits = 0, sourceReads = 0, sourceBytes = 0;
@@ -270,23 +300,127 @@ export function symbols(root, scopes = [], { budget = 1000, focus = [] } = {}) {
     }
   }
   const omittedRecords = ranked.length - shown + ranked.reduce((n, file) => n + file.defs.length, 0) - shownDefs;
-  return { candidates: candidates.length, files: parsed.length, skipped: candidates.length - parsed.length + coverage.pathOnly,
+  return { candidates: candidates.length, files: parsed.length, skipped: candidates.length - parsed.length + coverage.pathOnly + invalidNames,
     shown, coverage, omittedRecords, cacheHits, sourceReads, sourceBytes, text: out.join('\n') };
+}
+
+
+// A bounded, stateless lexical discovery page. It deliberately does not maintain
+// a full-text index, load source bodies into model context, or attest dependency
+// completeness. The cursor identifies a position in the current Git path list;
+// it is not a content snapshot or a read receipt.
+function searchPage(root, scopes, { query, pageSize, cursor }) {
+  if (!query || query.length > 4096 || /[\r\n\0]/.test(query)) throw new Error('--query requires a nonempty single-line literal (max 4096 characters)');
+  if (!Number.isSafeInteger(pageSize) || pageSize < 1 || pageSize > 200) throw new Error('--page-size must be 1–200');
+  const { paths, invalidNames, invalidPathId } = inventory(root, scopes);
+  // Search all Git-visible project text, including generated files, tests and
+  // unknown languages. Runtime state is not a source candidate by default.
+  const candidates = [...paths].filter(path => !/(?:^|\/)\.agent(?:\/|$)/.test(path)).sort();
+  const missingScopes = scopes.filter(scope => scope !== '.' && !candidates.some(path=>prefixOf(scope,path)));
+  const identity = createHash('sha256').update(JSON.stringify([root, scopes, query, candidates, invalidPathId])).digest('hex');
+  let i = 0, line = 1, skippedBefore = 0;
+  if (cursor) {
+    let c;
+    try {
+      if (cursor.length > 1024 || !/^[\w-]+$/.test(cursor)) throw new Error();
+      c = JSON.parse(Buffer.from(cursor,'base64url').toString('utf8'));
+      if (c.identity !== identity || !Number.isSafeInteger(c.i) || c.i < 0 || c.i >= candidates.length ||
+          !Number.isSafeInteger(c.line) || c.line < 1 || !Number.isSafeInteger(c.skipped) || c.skipped < 0 || c.skipped > c.i) throw new Error();
+    } catch { throw new Error('Invalid or stale search cursor; restart the search with the same scope and query'); }
+    ({ i, line, skipped: skippedBefore } = c);
+  }
+  const groups = [], coverage = { candidates: candidates.length, excluded: paths.size - candidates.length,
+    examined: 0, oversized: 0, nonText: 0, unavailable: 0, outputOversized: 0, invalidNames, uncoveredScopes: missingScopes.length };
+  const skippedPaths = [];
+  let skippedPathBytes = 0;
+  const skip = (file, reason) => {
+    coverage[reason]++;
+    const record = {file,reason}, size = Buffer.byteLength(JSON.stringify(record))+1;
+    if (skippedPaths.length < 5 && skippedPathBytes + size <= 2048) {
+      skippedPaths.push(record); skippedPathBytes += size;
+    }
+  };
+  let delivered = 0, sourceBytes = 0, sourceReads = 0, groupBytes = 0;
+  const maxGroupBytes = 12_000;
+  const cursorAt = () => Buffer.from(JSON.stringify({identity, i, line, skipped:
+    skippedBefore + coverage.oversized + coverage.nonText + coverage.unavailable + coverage.outputOversized})).toString('base64url');
+  search: while (i < candidates.length && coverage.examined < maxFiles) {
+    const file = candidates[i], abs = join(root,file);
+    let bytes, fd, stat;
+    coverage.examined++;
+    try {
+      stat = lstatSync(abs);
+      if (!stat.isFile() || realpathSync(abs) !== abs) { skip(file,'unavailable'); i++; line=1; continue; }
+      if (stat.size > maxBytes) { skip(file,'oversized'); i++; line=1; continue; }
+      if (stat.size > scanBytes - sourceBytes) { coverage.examined--; break; }
+      fd = openSync(abs,'r');
+      const opened = fstatSync(fd);
+      if (opened.size !== stat.size || opened.dev !== stat.dev || opened.ino !== stat.ino) throw new Error('changed while opening');
+      bytes = Buffer.alloc(stat.size);
+      sourceReads++;
+      let offset=0;
+      while (offset < bytes.length) {
+        const n = readSync(fd,bytes,offset,bytes.length-offset,null);
+        if (!n) break;
+        offset += n; sourceBytes += n;
+      }
+      const after = fstatSync(fd);
+      if (offset !== bytes.length || after.size !== opened.size || after.mtimeMs !== opened.mtimeMs || after.ctimeMs !== opened.ctimeMs) throw new Error('changed while reading');
+    } catch { skip(file,'unavailable'); i++; line=1; continue; }
+    finally { if (fd !== undefined) closeSync(fd); }
+    let text;
+    try {
+      if (bytes.includes(0)) throw new Error();
+      text = new TextDecoder('utf-8',{fatal:true}).decode(bytes);
+    } catch { skip(file,'nonText'); i++; line=1; continue; }
+    const rows = text.split(/\r?\n/);
+    let group;
+    for (; line <= rows.length; line++) {
+      if (!rows[line-1].includes(query)) continue;
+      if (delivered >= pageSize) break search;
+      // Only line references are emitted. Bound path escaping as well as the
+      // number of hits, so one unusually long path cannot bury other results.
+      const cost = group ? String(line).length + 1 : Buffer.byteLength(JSON.stringify({file,lines:[line]})) + 1;
+      if (cost > maxGroupBytes && !group) { skip(file,'outputOversized'); break; }
+      if (groupBytes + cost > maxGroupBytes) break search;
+      if (!group) { group = {file,lines:[]}; groups.push(group); }
+      group.lines.push(line); groupBytes += cost; delivered++;
+    }
+    i++; line=1;
+  }
+  const nextCursor = i < candidates.length ? cursorAt() : null;
+  const skipped = skippedBefore + coverage.oversized + coverage.nonText + coverage.unavailable + coverage.outputOversized;
+  return { groups, delivered, coverage: {...coverage, skippedAcrossPages:skipped, remainingCandidates:candidates.length-i },
+    nextCursor, complete: !nextCursor && !skipped && !missingScopes.length && !invalidNames, snapshot: false, sourceReads, sourceBytes, skippedPaths,
+    inventory: 'Git tracked and nonignored untracked paths, excluding .agent runtime state; restart after edits',
+    ...(skipped || missingScopes.length || invalidNames ? { next: 'Inspect skipped paths and explicitly requested scopes absent from the Git-visible inventory directly; for invalid UTF-8 filenames use byte-safe native search. Results do not prove absence.' } : {}) };
 }
 
 function main() {
   const { values, positionals } = parseArgs({
     allowPositionals: true,
-    options: { budget: { type: 'string' }, focus: { type: 'string', multiple: true }, map: { type: 'string' }, json: { type: 'boolean' } },
+    options: { budget: { type: 'string' }, focus: { type: 'string', multiple: true }, map: { type: 'string' }, json: { type: 'boolean' },
+      query: { type: 'string' }, 'page-size': { type: 'string' }, cursor: { type: 'string' } },
   });
   const [command, ...scopes] = positionals;
   const root = gitRoot(process.cwd());
   if (!root) throw new Error('Run inside a Git working tree');
   const rel = path => {
-    const local = relative(root, existsSync(path) ? realpathSync(path) : resolve(path));
-    if (local === '..' || local.startsWith('../')) throw new Error('Scope outside worktree');
+    const local = relative(root, existsSync(path) ? realpathSync(path) : resolve(path)).split(sep).join('/');
+    if (isAbsolute(local) || local === '..' || local.startsWith('../')) throw new Error('Scope outside worktree');
     return local || '.';
   };
+  if (command === 'search') {
+    const result = searchPage(root, scopes.map(rel),
+      { query: values.query, pageSize: Number(values['page-size'] ?? 40), cursor: values.cursor });
+    if (values.json) return console.log(JSON.stringify(result));
+    for (const {file,lines} of result.groups) console.log(printable(file)+': '+lines.join(','));
+    console.log(`# ${result.delivered} line references; ${result.coverage.remainingCandidates} candidate paths remain; skipped across pages ${result.coverage.skippedAcrossPages}; uncovered scopes ${result.coverage.uncoveredScopes}; invalid UTF-8 names ${result.coverage.invalidNames}; source I/O ${result.sourceBytes} bytes; Git-visible literal search, not a content snapshot`);
+    for (const {file,reason} of result.skippedPaths) console.log('SKIPPED '+printable(file)+' ('+reason+')');
+    if (result.nextCursor) console.log('NEXT CURSOR: '+result.nextCursor);
+    if (result.next) console.log(result.next);
+    return;
+  }
   if (command === 'check') {
     const result = checkMap(root, values.map ? resolve(values.map) : undefined, scopes.map(rel));
     if (values.json) return console.log(JSON.stringify(result, null, 2));
@@ -316,10 +450,10 @@ function main() {
     const result = symbols(root, scopes.map(rel), { budget, focus: (values.focus ?? []).map(rel) });
     if (values.json) return console.log(JSON.stringify(result, null, 2));
     console.log(result.text || 'NOTE Определения не найдены.');
-    console.log(`# ${result.shown}/${result.candidates} paths; path-only ${result.coverage.pathOnly}, outside focus ${result.coverage.outsideFocus}, skipped for symbols ${result.skipped}, output records omitted ${result.omittedRecords}; lexical hints, budget ~${budget} tokens`);
+    console.log(`# ${result.shown}/${result.candidates} paths; path-only ${result.coverage.pathOnly}, outside focus ${result.coverage.outsideFocus}, skipped for symbols ${result.skipped}, invalid UTF-8 names ${result.coverage.invalidNames}, output records omitted ${result.omittedRecords}; lexical hints, budget ~${budget} tokens`);
     return;
   }
-  throw new Error('Usage: project-map.mjs check [--map FILE] | archive <change> | symbols [paths...] [--budget N] [--focus PATH]');
+  throw new Error('Usage: project-map.mjs check [--map FILE] | archive <change> | symbols [paths...] [--budget N] [--focus PATH] | search [paths...] --query TEXT [--page-size N] [--cursor TOKEN]');
 }
 
 try {

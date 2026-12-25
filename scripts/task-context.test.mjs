@@ -200,3 +200,122 @@ test('unknown colon headings remain in their current field and survive unrelated
   assert.match(field('constraints'),/API: only explicit approval/);
   assert.doesNotMatch(field('constraints'),/no automatic changes|no rewrites/);
 });
+
+test('checked fact validates its own indirect sources, not unrelated changes or fresh CHECK text',t=>{
+  const r=fixture(t),args=['--task','report','--session','owner'];
+  r.put('schema.xml','dimension=source');r.put('query.bsl','fixed query');
+  r.git('add','schema.xml','query.bsl');r.git('commit','-qm','inputs');
+  r.run('task-state',['save',...args,'--input','query.bsl'],'GOAL: report\nCONSTRAINTS: test only\nCHECK: static only');
+  const putFact=(id,paths,body)=>r.run('task-state',['patch',...args,'--fact',id,...paths.flatMap(p=>['--input',p])],JSON.stringify({
+    ...body,expected:Object.fromEntries(paths.map(p=>[p,createHash('sha256').update(readFileSync(join(r.dir,p))).digest('hex')]))
+  }));
+  const get=id=>JSON.parse(r.run('task-state',['load',...args,'--fact',id]));
+  putFact('sum',['query.bsl','schema.xml'],{status:'observed',claim:'one row per source',check:'static comparison against schema and expected rows; no runtime'});
+  putFact('query',['query.bsl'],{status:'observed',claim:'fixed query',check:'text inspected'});
+  r.put('unrelated.txt','new');r.git('add','unrelated.txt');r.git('commit','-qm','unrelated change');
+  assert.equal(get('sum').status,'unchanged');assert.equal(get('query').status,'unchanged');
+  r.put('schema.xml','dimension=warehouse');
+  const sum=get('sum');assert.equal(sum.status,'stale');assert.deepEqual(sum.changed,['schema.xml']);
+  assert.equal(get('query').status,'unchanged');
+  assert.deepEqual(sum.inputs.map(i=>i.path),['query.bsl','schema.xml']);assert.match(sum.inputs[0].sha256,/^[a-f0-9]{64}$/);
+  r.run('task-state',['patch',...args],'CHECK: another test passed\nNEXT: rerun query');
+  assert.equal(get('sum').status,'stale','a new task-level CHECK must not refresh fact snapshots');
+  r.run('task-state',['patch',...args],'CONSTRAINTS: preview only');
+  assert.equal(get('query').status,'stale','changed task requirements require review even for an unchanged input');
+});
+
+test('simulated continuation advertises facts, restores one only and never turns a summary into delivered source',t=>{
+  const r=fixture(t),args=['--task','handoff','--session','owner'];
+  r.run('task-state',['save',...args,'--input','src/app.js'],'GOAL: trace\nCONSTRAINTS: no send\nAPI: private only\nNEXT: inspect');
+  const fact=(id,body,more=[])=>r.cli('task-state',['patch',...args,'--fact',id,...more],JSON.stringify(body));
+  assert.equal(fact('app',{status:'observed',claim:'FACT-DETAIL',check:'static file',expected:{'src/app.js':createHash('sha256').update(readFileSync(join(r.dir,'src/app.js'))).digest('hex')}},['--input','src/app.js']).status,0);
+  assert.equal(fact('runtime',{status:'blocked',claim:'runtime result not available',check:'no test platform'}).status,0);
+  assert.equal(fact('pending',{status:'unknown',claim:'active extension unclear',check:'await export'}).status,0);
+  const resumed=r.hook('post-compact',{session_id:'owner'});assert.match(resumed,/--fact ID/);
+  assert.doesNotMatch(resumed,/FACT-DETAIL|runtime result not available|active extension unclear/);
+  assert.match(r.run('task-state',['load',...args,'--field','constraints']),/no send\nAPI: private only/);
+  assert.deepEqual(JSON.parse(r.run('task-state',['load',...args,'--field','facts'])).ids,['app','pending','runtime']);
+  for (const id of ['runtime','pending','app']){
+    const value=JSON.parse(r.run('task-state',['load',...args,'--fact',id]));
+    assert.equal(value.status,{runtime:'blocked',pending:'unknown',app:'unchanged'}[id]);assert.equal(value.sourceTextDelivered,false);
+  }
+  assert.equal(fact('invalid',{status:'observed',claim:'a guess',check:'claimed'}).status,1);
+  assert.equal(fact('missing',{status:'observed',claim:'a guess',check:'claimed'},['--input','absent']).status,1);
+  assert.ok(!readdirSync(join(r.dir,'.agent')).some(n=>n.includes('read-ledger')));
+});
+
+test('facts never bypass active scope, owner, receipt, missing input, or parent closure',t=>{
+  const r=fixture(t),task=['--task','scopes'],owner=[...task,'--session','parent'],kid=[...task,'--session','child-session','--agent','kid'];
+  const expected={'src/app.js':createHash('sha256').update(readFileSync(join(r.dir,'src/app.js'))).digest('hex')};
+  const patch=(args,id)=>r.cli('task-state',['patch',...args,'--fact',id,'--input','src/app.js'],JSON.stringify({status:'observed',claim:'kid-private',check:'static inspect',expected}));
+  const load=(args,id)=>r.cli('task-state',['load',...args,'--fact',id]);
+  r.run('task-state',['save',...owner],'GOAL: root');
+  r.run('task-state',['save',...kid],'GOAL: child');
+  assert.equal(patch(kid,'x').status,0);assert.equal(patch([...task,'--session','other'],'x').status,1);
+  assert.equal(patch([...kid,'--if-receipt','old'],'x').status,1);
+  assert.equal(load(owner,'x').status,2);assert.equal(load([...task,'--session','child-session','--agent','other'],'x').status,2);
+  r.put('src/app.js','changed');assert.equal(JSON.parse(load(kid,'x').stdout).status,'stale');
+  rmSync(join(r.dir,'src/app.js'));assert.equal(JSON.parse(load(kid,'x').stdout).status,'unknown');
+  r.git('restore','src/app.js');r.run('task-state',['patch',...owner],'NEXT: another scope');assert.equal(JSON.parse(load(kid,'x').stdout).status,'stale');
+  r.run('task-state',['patch',...owner],'STATUS: done');assert.equal(load(kid,'x').status,2);assert.equal(patch(kid,'x').status,1);
+});
+
+test('saving an observation can pin the evidence bytes checked earlier; changed bytes do not replace the old fact',t=>{
+  const r=fixture(t),args=['--task','pins','--session','owner'];
+  r.run('task-state',['save',...args],'GOAL: track only');
+  r.put('schema.xml','seen bytes');
+  const expected={'schema.xml':createHash('sha256').update('seen bytes').digest('hex')};
+  const save=(value,claim)=>r.cli('task-state',['patch',...args,'--fact','x','--input','schema.xml'],JSON.stringify({status:'observed',claim,check:'static fixture read',expected:value}));
+  assert.equal(save(expected,'original').status,0);
+  r.put('schema.xml','modified bytes');
+  assert.equal(save(expected,'wrong').status,1);
+  assert.equal(save({},'missing digest').status,1);
+  const old=JSON.parse(r.run('task-state',['load',...args,'--fact','x']));
+  assert.equal(old.claim,'original');assert.equal(old.status,'stale');
+});
+
+test('unbound observations and legacy facts never become reusable just by capturing later bytes',t=>{
+  const r=fixture(t),args=['--task','pins','--session','owner'];
+  r.run('task-state',['save',...args],'GOAL: check original query');
+  r.put('query.bsl','before');
+  const expected={'query.bsl':createHash('sha256').update(readFileSync(join(r.dir,'query.bsl'))).digest('hex')};
+  r.put('query.bsl','after');
+  const save=(value,claim)=>r.cli('task-state',['patch',...args,'--fact','x','--input','query.bsl'],JSON.stringify({status:'observed',claim,check:'static fixture read',...(value?{expected:value}:{})}));
+  const load=()=>JSON.parse(r.run('task-state',['load',...args,'--fact','x']));
+  assert.equal(save(null,'before').status,0);
+  assert.equal(load().basis,'unbound');assert.equal(load().status,'unknown');
+  assert.equal(save(expected,'before').status,1);
+  const updated={'query.bsl':createHash('sha256').update(readFileSync(join(r.dir,'query.bsl'))).digest('hex')};
+  assert.equal(save(updated,'after').status,0);
+  assert.equal(load().basis,'pinned');assert.equal(load().status,'unchanged');
+  const file=join(r.dir,'.agent',readdirSync(join(r.dir,'.agent')).find(n=>n.startsWith('task-checkpoint-')));
+  const legacy=JSON.parse(readFileSync(file));
+  delete legacy.facts[0].basis;
+  writeFileSync(file,JSON.stringify(legacy));
+  assert.equal(load().basis,'unbound');assert.equal(load().status,'unknown');
+});
+
+test('recording a pinned child observation cannot silently rebind stale parent constraints',t=>{
+  const r=fixture(t),task=['--task','scopes'],owner=[...task,'--session','parent'],kid=[...task,'--session','child-session','--agent','kid'];
+  const expected={'src/app.js':createHash('sha256').update(readFileSync(join(r.dir,'src/app.js'))).digest('hex')};
+  const patch=(claim)=>r.cli('task-state',['patch',...kid,'--fact','x','--input','src/app.js'],JSON.stringify({status:'observed',claim,check:'static inspect',expected}));
+  const load=()=>JSON.parse(r.run('task-state',['load',...kid,'--fact','x']));
+  r.run('task-state',['save',...owner],'GOAL: root\nCONSTRAINTS: OLD');
+  r.run('task-state',['save',...kid],'GOAL: child\nCONSTRAINTS: OLD');
+  assert.equal(patch('old').status,0);assert.equal(load().status,'unchanged');
+  r.run('task-state',['patch',...owner],'CONSTRAINTS: NEW');
+  assert.equal(load().status,'stale');
+  assert.equal(patch('not rechecked').status,1);
+  assert.equal(load().claim,'old');assert.equal(load().status,'stale');
+  const files=readdirSync(join(r.dir,'.agent')).filter(n=>n.startsWith('task-checkpoint-')).map(n=>join(r.dir,'.agent',n));
+  const child=files.find(f=>JSON.parse(readFileSync(f)).child!==null);
+  const parent=files.find(f=>JSON.parse(readFileSync(f)).child===null);
+  const record=JSON.parse(readFileSync(child));
+  // Simulate older writer which already stamped f.parent from current parent but not record.parent.
+  record.facts[0].parent=createHash('sha256').update(JSON.stringify(JSON.parse(readFileSync(parent)))).digest('hex').slice(0,24);
+  writeFileSync(child,JSON.stringify(record));
+  assert.equal(load().status,'stale');
+  r.run('task-state',['patch',...kid],'CONSTRAINTS: NEW\nCHECK: reviewed updated parent');
+  assert.equal(load().status,'stale','a child CHECK does not refresh its old fact');
+  assert.equal(patch('new check').status,0);assert.equal(load().status,'unchanged');
+});

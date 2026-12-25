@@ -50,7 +50,7 @@ function run(config, round) {
   const start = performance.now();
   const result = spawnSync(client, args, { cwd, encoding: 'utf8', timeout: 90_000, maxBuffer: 8 * 1024 * 1024 });
   const seconds = Number(((performance.now() - start) / 1000).toFixed(1));
-  const telemetry=readUsage(client,result.stdout);
+  const telemetry=readUsage(client,result.stdout,false,{incomplete:result.status!==0||Boolean(result.error||result.signal)});
   let cost=null;
   if(client==='claude') {
     try {const reported=JSON.parse(result.stdout)?.total_cost_usd;if(Number.isFinite(reported) && reported>=0) cost=reported;} catch {}

@@ -105,30 +105,69 @@ function recordCheck(before, cwd, command, result) {
   }
 }
 
-// Only the requested tail, a prefix of each current line and the first diagnostic live in memory.
+// Keep a bounded tail, each current line's short prefix and a bounded
+// neighborhood of the first diagnostic. A long line may place its error after
+// the visible prefix; the diagnostic heuristic must still inspect all chunks.
 function outputTail(limit) {
-  const ring = [], pending = ['', ''];
+  const fresh = () => ({prefix:'', lookbehind:'', total:0, diagnostic:null});
+  const ring = [], pending = [fresh(),fresh()];
+  const diagnosticPattern = /(?<![\p{L}\p{N}_])(?:error|fatal|exception|panic|failed|fail|ошибка|ошибки|ошибку|ошибок|ошибкой|сбой)(?![\p{L}\p{N}_])/iu;
   let count = 0, first;
-  function line(text) {
-    const item = { n: count++, text: text.replace(/\r$/, '') };
+  function line(state) {
+    const text = state.prefix.replace(/\r$/, '');
+    const item = { n: count++, text, clipped: state.total > 600 };
     ring[item.n % limit] = item;
-    if (!first && /\b(error|fatal|exception|panic|failed|fail)\b/i.test(item.text)) first = item;
+    if (!first && state.diagnostic) first = { ...item, text: item.clipped ? state.diagnostic : text };
+  }
+  function part(state, text, complete) {
+    if (state.prefix.length < 601) state.prefix += text.slice(0,601-state.prefix.length);
+    const joined = state.lookbehind + text;
+    if (!state.diagnostic) {
+      const match = diagnosticPattern.exec(joined);
+      // A word ending at a chunk boundary may continue in the next chunk.
+      if (match && (complete || match.index+match[0].length < joined.length)) {
+        const offset = state.total - state.lookbehind.length + match.index;
+        if (offset >= 500) {
+          const start = Math.max(0,match.index-80);
+          state.diagnostic = '…'+joined.slice(start,start+598);
+        } else state.diagnostic = state.prefix;
+      }
+    } else if (state.diagnostic.length < 600 && state.diagnostic.startsWith('…')) {
+      state.diagnostic += text.slice(0,600-state.diagnostic.length);
+    } else if (!state.diagnostic.startsWith('…')) state.diagnostic=state.prefix;
+    state.total += text.length;
+    state.lookbehind=joined.slice(-24);
   }
   return {
     add(channel, chunk) {
       const parts = chunk.split('\n');
       for (let i = 0; i < parts.length; i++) {
-        const part = parts[i], kept = pending[channel];
-        if (kept.length < 601) pending[channel] += part.slice(0, 601 - kept.length);
-        if (i < parts.length - 1) { line(pending[channel]); pending[channel] = ''; }
+        const complete = i < parts.length-1, state = pending[channel];
+        part(state,parts[i],complete);
+        if (complete) { line(state); pending[channel]=fresh(); }
       }
     },
-    end(channel) { if (pending[channel]) line(pending[channel]); },
-    text() {
+    end(channel) {
+      const state = pending[channel];
+      if (state.total) { part(state,'',true); line(state); }
+      pending[channel]=fresh();
+    },
+    report() {
       const items = [];
-      for (let i = Math.max(0, count - limit); i < count; i++) items.push(ring[i % limit]);
-      if (limit > 1 && first && first.n < (items[0]?.n ?? 0)) items[0] = first;
-      return items.map(({ text }) => text.length > 600 ? text.slice(0, 599) + '…' : text).join('\n');
+      for (let i = Math.max(0, count - limit); i < count; i++) {
+        const item=ring[i % limit];
+        items.push(first?.n === item.n ? first : item);
+      }
+      const outside = first && first.n < (items[0]?.n ?? 0);
+      if (limit > 1 && outside) items[0] = first;
+      // With an explicitly single-line tail, preserve that final row and label
+      // one extra bounded first diagnostic rather than silently dropping it.
+      const extra = limit === 1 && outside ? first : null;
+      const format = ({text,clipped}) => clipped ? text.slice(0,599) + '…' : text;
+      const text = items.map(format).join('\n');
+      return {text, omitted:count-items.length-Number(Boolean(extra)),
+        clipped:items.filter(i=>i.clipped).length+Number(Boolean(extra?.clipped)),
+        ...(extra ? { firstOutside:format(extra) } : {})};
     },
   };
 }
@@ -213,8 +252,10 @@ async function main() {
   if (ok) { console.log(`ok: ${bin} (${seconds}s)`); return; }
   if (result.error && !timedOut) output.add(1, result.error.message + '\n');
   const code = timedOut ? 'timeout' : (result.status ?? result.signal ?? result.error?.code ?? 'error');
-  console.error(`fail (${code}, ${seconds}s): ${bin}`);
-  const snippet = output.text();
+  const { text:snippet, omitted, clipped, firstOutside } = output.report();
+  const truncation = omitted || clipped ? ` [${omitted} lines omitted; ${clipped} shown lines clipped${log ? '' : '; full output not retained'}]` : '';
+  console.error(`fail (${code}, ${seconds}s): ${bin}${truncation}`);
+  if (firstOutside) console.error('first diagnostic outside tail: ' + firstOutside);
   if (snippet) console.error(snippet);
   process.exitCode = timedOut ? 124 : interrupted ?? (result.status > 0 ? result.status : 1);
 }

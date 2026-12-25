@@ -6,7 +6,7 @@ import {join,resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {parseArgs} from 'node:util';
 const {values}=parseArgs({options:{set:{type:'string',default:'a'},source:{type:'string'}}});
-if (!['a','b','c'].includes(values.set)) throw Error('--set a|b|c');
+if (!['a','b','c','d','e','f','g'].includes(values.set)) throw Error('--set a|b|c|d|e|f|g');
 const cwd=mkdtempSync(join(tmpdir(),'independent-route-'));
 const root=fileURLToPath(new URL('../',import.meta.url));
 const cli=join(resolve(values.source??root),'skills/setup-agent-skills/scripts/skill-lock.mjs');
@@ -21,7 +21,7 @@ try {
     .map(({q,expect})=>{
       const {intent,decision,skills,reviewScope}=JSON.parse(call('route','--detail','--task',q));
       const pass=expect==='no-skills'?skills.length===0:expect==='repository'?reviewScope==='repository':
-        expect==='code'?intent==='code':expect==='design-or-code'?intent==='code'||skills.includes('build-from-design'):skills.includes(expect);
+        expect==='code-or-no-skills'?intent==='code'||skills.length===0:expect==='code'?intent==='code':expect==='design-or-code'?intent==='code'||skills.includes('build-from-design'):skills.includes(expect);
       return {q,expect,actual:{intent,decision,skills,reviewScope},pass};
     });
   const passed=results.filter(r=>r.pass).length;

@@ -31,7 +31,7 @@ test('Codex counts completed turns once and preserves every usage payload', () =
   const b = { input_tokens: 4, cached_input_tokens: 1, output_tokens: 0 };
   const line = usage => JSON.stringify({ type: 'turn.completed', usage });
   const unrelated = JSON.stringify({ type: 'item.completed', usage: a });
-  assert.deepEqual(readUsage('codex', [line(a), unrelated, line(b)].join('\n')),
+  assert.deepEqual(readUsage('codex', [line(a), JSON.stringify({type:'turn.started'}), unrelated, line(b)].join('\n')),
     { usage: { turns: [a, b] }, tokens: { input: 204, cached: 16, output: 2 } });
   assert.deepEqual(readUsage('codex', line(a)).usage, a);
   assert.deepEqual(readUsage('codex', line(a)+'\n'+line(null)).tokens, { input: null, cached: null, output: null });

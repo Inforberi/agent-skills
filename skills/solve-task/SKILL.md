@@ -1,12 +1,10 @@
 ---
 name: solve-task
-description: Coordinate a multi-stage non-code deliverable when its constraints or acceptance checks require planning.
+description: Plan dependent non-code outputs, conditional calculations and teaching where one-step work is insufficient.
 ---
 
 # Solve a task
 
-For a simple request, do it directly. For explicitly unconventional ideas, use `creative-originality` if available; otherwise compare distinct approaches against the task constraints. For several dependent outputs, keep only the deliverable, inputs, non-negotiable constraints and observable acceptance check. Do not output an expanded prompt or ask for incidental details.
+For dependent outputs, track the unresolved decision, each input and the acceptance example. Resolve required inputs before dependent decisions. Prefer a deterministic transformation for exact requirements; reuse artifacts and open only the indicated reference.
 
-Choose the least costly available method that can actually produce and verify this stage. Reuse an existing artifact. Prefer a deterministic transformation for exact requirements. If the route names a reference, open only that file. Load one specialist only where needed; instructions cannot grant access, tools or permission. Ask a single material question if missing input would change the outcome.
-
-Check the delivered artifact against the original request, not the plan. Preserve constraints across handoffs. Distinguish observed results, assumptions and unverified parts. If an input or tool is missing, deliver the verified part and name what would resolve the gap. No extra files, purchases, external actions or project tests merely to complete the workflow.
+For a requested plan, include the next dependency and an observable criterion. For implementation, actually produce and check the requested deliverable. Check whether a missing premise or alternate case would change the conclusion. Preserve units, audience and constraints across parts. Do not turn a simple question into a workflow or create an unrelated artifact.

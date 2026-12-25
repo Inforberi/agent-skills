@@ -181,18 +181,27 @@ function formatLines(lines, start, end) {
   return out.join('\n');
 }
 
+const sourceFileLimit = 8 * 1024 * 1024, sourceBatchLimit = 32 * 1024 * 1024;
+class SourceScanLimit extends Error {
+  constructor(got, allowed) {
+    super('Source scan limit exceeded');
+    this.got = got;
+    this.allowed = allowed;
+  }
+}
+
 // Line/range targets need no symbol index: read at most one block past the last
 // requested LF. Summary/symbol discovery requires a complete, bounded source.
 function readTarget(path, until, allowed) {
   const size = statSync(path).size;
-  if (until === Infinity && size > allowed) throw new Error('Source scan limit exceeded; use explicit line ranges or split targets');
+  if (until === Infinity && size > allowed) throw new SourceScanLimit(0, allowed);
   const chunks = [];
   let got = 0, lines = 0;
   const fd = openSync(path, 'r');
   try {
     while (got < size) {
       const room = Math.min(16384, size - got, allowed - got);
-      if (room <= 0) throw new Error('Source scan limit exceeded before target; narrow or split targets');
+      if (room <= 0) throw new SourceScanLimit(got, allowed);
       const buf = Buffer.allocUnsafe(room), n = readSync(fd, buf, 0, room);
       if (!n) break;
       got += n;
@@ -294,7 +303,19 @@ function main() {
       files.set(rel,{lines:[],symbols:[],known:[],complete:false,unread:true});
       continue;
     }
-    const { bytes, got, endsAtRequestedLF } = readTarget(real, until, Math.min(8 * 1024 * 1024, 32 * 1024 * 1024 - sourceBytes));
+    let read;
+    try {
+      read = readTarget(real, until, Math.min(sourceFileLimit, sourceBatchLimit - sourceBytes));
+    } catch (error) {
+      if (!(error instanceof SourceScanLimit)) throw error;
+      sourceBytes += error.got;
+      // Do not decode a possibly partial UTF-8/physical line or acknowledge any
+      // ranges in an incomplete scan. Other files retain their own coverage.
+      files.set(rel, { scanLimit: { bytesRead: error.got, budgetBytes: error.allowed,
+        scope: error.allowed < sourceFileLimit ? 'batch' : 'file' } });
+      continue;
+    }
+    const { bytes, got, endsAtRequestedLF } = read;
     sourceBytes += got;
     let text;
     try { text = new TextDecoder('utf-8', { fatal:true, ignoreBOM:true }).decode(bytes); }
@@ -339,7 +360,15 @@ function main() {
     }) });
   }
   for (const { spec, target, rel } of targets) {
-    const { lines, symbols } = files.get(rel);
+    const { lines, symbols, scanLimit } = files.get(rel);
+    if (scanLimit) {
+      const requested = target.kind === 'range' ? [target.start, target.end] :
+        target.kind === 'line' ? [Math.max(1, target.line - contextLines),
+          Math.min(Number.MAX_SAFE_INTEGER, target.line + contextLines)] : null;
+      items.push({ target: spec, file: rel, kind: target.kind, requested,
+        ...(target.kind === 'symbol' ? { symbol: target.symbol } : {}), scanLimit });
+      continue;
+    }
 
     if (!files.get(rel).unread && (target.start ?? target.line ?? 0) > lines.length) throw new Error('Target is beyond end of file: ' + spec);
     if (target.kind === 'range' || target.kind === 'line') {
@@ -410,6 +439,7 @@ function main() {
   // Immutable references/summary hints are not source-text delivery receipts.
   const selected = [], used = new Map(), summarySeen = new Set();
   for (const item of references ? [] : items) {
+    if (item.scanLimit) continue;
     if (!item.requested) {
       if (!summarySeen.has(item.file)) selected.push(item);
       summarySeen.add(item.file);
@@ -455,6 +485,17 @@ function main() {
       }
     }
     const evidence = refs.map(item => {
+      if (item.scanLimit) {
+        const { scanLimit, requested } = item;
+        return { file: item.file, kind: item.kind, status: 'scan-limit',
+          ...(item.symbol ? { symbol: item.symbol } : {}), requested,
+          delivered: item.kind === 'summary' ? 0 : [], omitted: requested ? [requested] : null, scanLimit,
+          next: scanLimit.scope === 'batch'
+            ? 'Retry this file in a separate call; if its target is beyond the file scan limit, use a direct range reader.'
+            : requested
+              ? 'Use a direct range reader (host range read or sed -n with the needed start/end lines and a quoted file path). Retry low-offset targets separately; narrowing a high-offset range does not avoid the prefix scan. No receipt is recorded.'
+              : 'Use a scoped text search for relevant line numbers, then a direct range reader or an explicit range within the scan limit.' };
+      }
       const { lines, known, sourceSha256 } = files.get(item.file);
       if (!item.requested) {
         const delivered = summaries.get(item.file) ?? 0;
@@ -483,11 +524,16 @@ function main() {
     ] : [];
     evidence.forEach((e,i)=>{
       const id=isCard ? '#'+(i+1) : e.file;
+      if (e.status === 'scan-limit') {
+        output.push(`READ: ${id} scan-limit requested=${e.requested ? rangeLabel([e.requested]) : 'unknown'} delivered=- omitted=${e.omitted ? rangeLabel(e.omitted) : 'unknown'}${e.symbol ? ' symbol='+e.symbol : ''}; ${e.next}`);
+        return;
+      }
       output.push(e.kind === 'summary'
         ? `READ: ${id} ${e.unit} requested=${e.requested} delivered=${e.delivered} omitted=${e.omitted} sourceSha256=${e.sourceSha256}`
         : `READ: ${id} requested=${rangeLabel([e.requested])} delivered=${rangeLabel(e.delivered)} omitted=${rangeLabel(e.omitted)}`+
         (e.symbol ? ' symbol='+e.symbol : '')+(e.available ? ' available='+rangeLabel(e.available) : '')+(e.linesSha256 ? ' linesSha256='+e.linesSha256 : ''));
     });
+    if (evidence.some(e => e.status === 'scan-limit')) output.push('SOURCE SCAN: '+sourceBytes+' bytes (local source I/O, not delivered text).');
     if (isCard && values.embed && shown.length) output.push('--- CONTEXT ---');
     for (const item of shown) {
       const header = item.start ? label(item) : `${item.file} (${item.lineCount} lines, summary)`;
@@ -499,7 +545,10 @@ function main() {
     if (omitted || clipped) output.push(`OMITTED: ${omitted} output records; ${clipped} symbols above --max-lines.`);
     return output.join('\n');
   });
-
+  if (items.some(item => item.scanLimit)) {
+    console.error('context-pack: source scan limit exceeded; see scan-limit coverage and next action.');
+    process.exitCode = 2;
+  }
 }
 
 try {
