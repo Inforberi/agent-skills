@@ -216,6 +216,7 @@ function resolveClients(rawArgs, registry) {
       allowPositionals: true,
       options: {
         remove: { type: 'boolean' },
+        shared: { type: 'boolean' },
         'claude-import': { type: 'boolean' },
         client: { type: 'string', multiple: true },
       },
@@ -235,6 +236,7 @@ function resolveClients(rawArgs, registry) {
   }
   return {
     remove: values.remove,
+    shared: values.shared,
     clients: [...requested],
     legacyClaudeOnly: Boolean(values['claude-import']) && !values.client?.length,
   };
@@ -242,7 +244,9 @@ function resolveClients(rawArgs, registry) {
 
 try {
   const registry = loadClients();
-  const { clients, legacyClaudeOnly, remove } = resolveClients(process.argv.slice(2), registry);
+  const { clients, legacyClaudeOnly, remove, shared } = resolveClients(process.argv.slice(2), registry);
+  if (shared && !remove) throw new Error('--shared is only valid with --remove');
+  if (remove && !clients.length && !shared) throw new Error('Specify --client ID or --shared (all consumers of AGENTS.md).');
   const rules = remove ? null : readFileSync(new URL('../references/project-rules.md', import.meta.url), 'utf8').trimEnd();
   try {
     mkdirSync(lock, { mode: 0o700 });
@@ -255,7 +259,7 @@ try {
   const touched = [];
   try {
     const agents = readProjectFile('AGENTS.md');
-    agents.next = updateRules(agents.text, rules, 'AGENTS.md');
+    agents.next = remove && !shared ? agents.text : updateRules(agents.text, rules, 'AGENTS.md');
     const files = [agents];
     const seenPaths = new Set(['AGENTS.md']);
 
@@ -295,7 +299,7 @@ try {
     }
   }
   if (remove) {
-    console.log('Removed managed blocks. Preserved unmarked imports and files.');
+    console.log('Removed requested managed blocks. ' + (shared ? 'Included shared AGENTS.md. ' : 'Preserved shared AGENTS.md. ') + 'Preserved unmarked imports and files.');
   } else if (legacyClaudeOnly) {
     console.log('Verified AGENTS.md and CLAUDE.md import');
   } else if (touched.length) {

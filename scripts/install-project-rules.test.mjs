@@ -184,7 +184,7 @@ test('remove preserves unowned imports and text outside managed markers', t => {
   writeFileSync(claude, '@AGENTS.md\n');
   assert.equal(run().status, 0);
   for (let i=0; i<2; i++) {
-    const result = spawnSync(process.execPath,[script,'--remove','--claude-import'],{cwd:dir,encoding:'utf8'});
+    const result = spawnSync(process.execPath,[script,'--remove','--shared','--claude-import'],{cwd:dir,encoding:'utf8'});
     assert.equal(result.status, 0, result.stderr);
     assert.equal(read(agents),'Original\n\nTail\n');
     assert.equal(read(claude),'@AGENTS.md\n');

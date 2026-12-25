@@ -1,0 +1,14 @@
+[
+{"q":"Сколько граммов в двух с половиной килограммах?","expect":"no-skills"},
+{"q":"Преобразуй «КОМНАТА» в строчные буквы; выведи только результат.","expect":"no-skills"},
+{"q":"Посмотри последние изменения в моей ветке, найди дефекты перед слиянием. Ничего не меняй.","expect":"code-review"},
+{"q":"Исправь в service.go обработку отмены контекста при поиске записи.","expect":"code"},
+{"q":"Подготовь текст служебной записки начальнику: перенос согласования макета на четверг.","expect":"professional-writing"},
+{"q":"Сопоставь данные двух ведомостей XLSX по артикулу; отметь расхождения и верни книгу с результатом.","expect":"document-data"},
+{"q":"Use the supplier's published manuals to check which model supports an optional sensor; cite primary sources, call out uncertainty.","expect":"research-evidence"},
+{"q":"Match the supplied Figma frame in our Svelte component; preserve keyboard focus and layout spacing.","expect":"design-or-code"},
+{"q":"Audit the entire monorepo for maintainability issues, not just the latest diff.","expect":"repository"},
+{"q":"Мне нужна помощь.","expect":"no-skills"},
+{"q":"Translate the two-word label from English to Russian: file saved.","expect":"no-skills"},
+{"q":"Проверь, не меняет ли этот patch поведение функции при пустом вводе; выдай замечания без изменений файлов.","expect":"code-review"}
+]

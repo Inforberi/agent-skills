@@ -1,0 +1,14 @@
+[
+{"q":"Вычисли 35 процентов от 145000, отдай только число.","expect":"no-skills"},
+{"q":"Переведи на русский письмо о договоре: The parties agree.","expect":"no-skills"},
+{"q":"Сделай Excel из таблицы товаров и итогов, нужен файл.","expect":"document-data"},
+{"q":"В этой фотографии поменяй только фон, лицо должно остаться прежним.","expect":"visual-assets"},
+{"q":"Объясни что такое gRPC простыми словами.","expect":"no-skills"},
+{"q":"Оптимизируй запрос PostgreSQL и проверь EXPLAIN ANALYZE.","expect":"code"},
+{"q":"Please check this pull request for regressions but don't fix it.","expect":"code-review"},
+{"q":"Проанализируй весь репозиторий с нуля, не только текущий diff.","expect":"repository"},
+{"q":"Create a 3D model of this lamp and check the exported dimensions.","expect":"geometry-3d"},
+{"q":"Проверь, соответствует ли этот пункт действующему законодательству РФ.","expect":"research-evidence"},
+{"q":"Нужен короткий текст коммерческого предложения партнёру, без дополнительных обещаний.","expect":"professional-writing"},
+{"q":"Составь учебную программу на неделю для новичка по математике.","expect":"solve-task"}
+]

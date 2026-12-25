@@ -1,0 +1,14 @@
+[
+{"q":"Calculate 850 minus 37. Just the number.","expect":"no-skills"},
+{"q":"Отсортируй по алфавиту: груша, яблоко, вишня.","expect":"no-skills"},
+{"q":"Не выдумывай цитаты. Сверь инструкцию изготовителя и официальную таблицу размеров; по каждому расхождению приведи ссылку.","expect":"research-evidence"},
+{"q":"Turn the enclosed sales workbook into a spreadsheet grouped by sales rep with one subtotal each.","expect":"document-data"},
+{"q":"Нужен черновик письма партнёру: подтверждаем получение образцов, дату заключения пока не обещаем.","expect":"professional-writing"},
+{"q":"In billing.ts fix the rounding to cents on negative refunds. Do not edit the database schema.","expect":"code"},
+{"q":"Review only the pending pull request and report actionable regressions. Do not edit anything.","expect":"code-review"},
+{"q":"Что нового?","expect":"no-skills"},
+{"q":"Convert this PDF register to a CSV table, preserving field names and blank cells.","expect":"document-data"},
+{"q":"Проверяем весь репозиторий, не один коммит: проведи ревью архитектуры и перечисли проблемы.","expect":"repository"},
+{"q":"Насколько утверждение подтверждено? Найди первоисточники и дай ссылки на действующие правила организатора.","expect":"research-evidence"},
+{"q":"Вырежи пробелы по краям строки «   REPORT    » и больше ничего не меняй.","expect":"no-skills"}
+]

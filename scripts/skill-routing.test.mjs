@@ -56,7 +56,7 @@ test('reuses an approved external entry and leaves the existing lock intact', t 
   const route = target.run('skill-lock', ['route', 'lang:python', 'task:design-review']);
   assert.deepEqual(JSON.parse(route.stdout), ['python-fixture']);
 
-  const install = target.run('skill-lock', ['install', '--agent', 'codex', '--dry-run', 'python-fixture']);
+  const install = target.run('skill-lock', ['install', '--agent', 'codex', '--dry-run', '--allow-external', 'python-fixture', 'python-fixture']);
   assert.equal(install.status, 0, install.stderr);
   assert.deepEqual(JSON.parse(install.stdout)[0], ['npx', '--yes', 'skills@1.7.4', 'add',
     'https://github.com/example/python-skills.git#' + revision, '--agent', 'codex', '--skill', 'python-fixture', '--yes']);
@@ -89,7 +89,12 @@ test('rejects unknown, unpinned and unrequested entries before invoking the inst
   assert.ok(!existsSync(join(target.cwd, 'installer-called')));
 
   const allowed = target.run('skill-lock', ['install', '--agent', 'codex', 'unslop'], options);
-  assert.equal(allowed.status, 0, allowed.stderr);
+  assert.equal(allowed.status, 1, allowed.stderr);
+  assert.match(allowed.stderr, /--allow-external unslop/);
+  assert.ok(!existsSync(join(target.cwd, 'installer-called')));
+  const attempted = target.run('skill-lock', ['install', '--agent', 'codex', '--allow-external', 'unslop', 'unslop'], options);
+  assert.equal(attempted.status, 1);
+  assert.match(attempted.stderr, /Install verification failed/);
   assert.match(readFileSync(join(target.cwd, 'installer-called'), 'utf8'), /heydamir\/unslop\.git#620163e[a-f0-9]{33}\n/);
   current.skills.find(skill => skill.name === 'unslop').revision = 'main';
   writeFileSync(path, JSON.stringify(current));
@@ -254,9 +259,9 @@ test('doctor verifies installed provenance and update preserves local changes', 
   const blocked = target.run('skill-lock', ['update', '--dry-run', ...args]);
   assert.equal(blocked.status, 1);
   assert.match(blocked.stderr, /product-ui \(modified\)/);
-  assert.equal(target.run('skill-lock', ['remove', ...args]).status, 1);
+  assert.equal(target.run('skill-lock', ['remove', '--shared', ...args]).status, 1);
   writeFileSync(join(directory, 'SKILL.md'), content);
-  const removal = target.run('skill-lock', ['remove', ...args]);
+  const removal = target.run('skill-lock', ['remove', '--shared', ...args]);
   assert.equal(removal.status, 0, removal.stderr);
   assert.equal(existsSync(directory), false);
   assert.equal(readFileSync(join(target.cwd, JSON.parse(removal.stdout).backup,'product-ui','SKILL.md'),'utf8'),content);
@@ -279,6 +284,8 @@ test('doctor reports approved installations that disappeared from disk', t => {
   const otherClient = join(target.cwd, '.claude', 'skills', 'product-ui');
   mkdirSync(otherClient, { recursive: true });
   writeFileSync(join(otherClient, 'SKILL.md'), '# Fixture\n');
-  assert.deepEqual(JSON.parse(target.run('skill-lock', args).stdout), []);
+  const empty = target.run('skill-lock', args);
+  assert.equal(empty.status, 1);
+  assert.deepEqual(JSON.parse(empty.stdout), []);
   assert.equal(JSON.parse(target.run('skill-lock', [...args, 'product-ui']).stdout)[0].status, 'missing');
 });

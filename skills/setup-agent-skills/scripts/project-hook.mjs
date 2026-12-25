@@ -1,4 +1,4 @@
-import { requestedRange, mergeRanges, missingRanges, shellRead } from './read-ranges.mjs';
+import { requestedRange, missingRanges, shellRead, coverage, readLedger, recordRead } from './read-ranges.mjs';
 import { recoverTask, sessionKey } from './task-state.mjs';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
@@ -95,14 +95,6 @@ function shellOutput(result) {
   return null;
 }
 
-function findBlock(lines, expected) {
-  if (!expected.length) return -1;
-  for (let i = 0; i + expected.length <= lines.length; i++) {
-    if (expected.every((line, j) => lines[i + j] === line)) return i;
-  }
-  return -1;
-}
-
 // Ask once per worktree state for fresh evidence before the agent may finish with unchecked code.
 function stopGate(root, input) {
   const allow = () => console.log('{}');
@@ -126,41 +118,6 @@ function stopGate(root, input) {
   }));
 }
 
-// Keep full-file coverage while unchanged, plus a bounded tail of exact line fingerprints for edits elsewhere.
-// Across all files: at most 32 × (192 line digests + 48 ranges); no source text or command output.
-const maxFiles = 32, maxLines = 192, maxRanges = 48;
-const lineHash = text => createHash('sha256').update(text).digest('hex');
-function coverage(entry, sha256, source) {
-  const proofs = (entry?.proofs ?? []).slice(-maxLines).filter(([n,digest]) => Number.isSafeInteger(n) && n >= 1 && n <= source.length &&
-    (entry.sha256 === sha256 || lineHash(source[n-1]) === digest));
-  let ranges = [];
-  if (entry?.sha256 === sha256) {
-    if (Array.isArray(entry.ranges) && entry.ranges.length <= maxRanges) {
-      for (const [a,b] of entry.ranges) {
-        if (Number.isSafeInteger(a) && Number.isSafeInteger(b) && a > 0 && b >= a && b <= source.length) ranges = mergeRanges(ranges,[a,b]);
-      }
-    }
-  } else {
-    for (const [n] of [...proofs].sort((a,b) => a[0]-b[0])) {
-      const last = ranges.at(-1);
-      if (last && last[1] + 1 === n) last[1] = n;
-      else ranges.push([n,n]);
-    }
-  }
-  return { ranges, proofs };
-}
-function recordRead(ledger, rel, source, sha256, prior, [start,end]) {
-  const proofs = new Map(prior.proofs);
-  for (let n = Math.max(start, end - maxLines + 1); n <= end; n++) {
-    proofs.delete(n);
-    proofs.set(n, lineHash(source[n-1]));
-  }
-  const ranges = mergeRanges(prior.ranges, [start,end]).slice(-maxRanges);
-  const files = ledger.files.filter(([path]) => path !== rel).slice(1-maxFiles);
-  files.push([rel,{sha256,ranges,proofs:[...proofs].slice(-maxLines)}]);
-  return {...ledger,files};
-}
-
 function handleRead(root, cwd, input) {
   const target = readTarget(input);
   if (!target) return;
@@ -175,20 +132,19 @@ function handleRead(root, cwd, input) {
 
   const content = readFileSync(real);
   const sha256 = createHash('sha256').update(content).digest('hex');
-  const source = content.toString('utf8').split(/\r?\n/);
+  let text;
+  try { text = new TextDecoder('utf-8', {fatal:true,ignoreBOM:true}).decode(content); } catch { return; }
+  if (text.includes('\0')) return;
+  const source = text.split(/\r?\n/);
   if (source.at(-1) === '') source.pop();
   const lineCount = source.length;
+  // read_file offset conventions differ between hosts. Without an explicit one-based
+  // start, equal repeated lines are not enough to prove the returned position.
+  if (input.tool_name === 'read_file' && target.range.offset != null && target.range.start_line == null && target.range.StartLine == null) return;
   const range = requestedRange(target.range);
   const name = stateName('read-ledger', input);
-  const scoped = Boolean(sessionKey(input));
-  const epochID = input.context_epoch ?? input.contextEpoch;
-  const epoch = epochID == null ? null : lineHash(String(epochID));
-  let ledger = { version: 3, epoch, worktree: lineHash(root), files: [] };
-  if (scoped) {
-    const saved = readAgentJson(root, name);
-    if (saved?.version === 3 && saved.epoch === epoch && saved.worktree === ledger.worktree && Array.isArray(saved.files) && saved.files.length <= maxFiles &&
-        saved.files.every(row => Array.isArray(row) && typeof row[0] === 'string' && row[1] && typeof row[1] === 'object')) ledger = saved;
-  }
+  const key = sessionKey(input);
+  const ledger = readLedger(root, key, input.context_epoch ?? input.contextEpoch);
   const normalizedRel = rel.split(sep).join('/');
   let prior;
   try { prior = coverage(ledger.files.find(([path]) => path === normalizedRel)?.[1], sha256, source); }
@@ -198,14 +154,21 @@ function handleRead(root, cwd, input) {
   const wanted = [start, Math.min(end, lineCount)];
   if (!wanted.every(Number.isSafeInteger) || start < 1 || start > wanted[1]) return;
   if (action === 'after-read') {
-    if (!scoped) return;
+    if (!key) return;
     const result = input.tool_response;
+    if (input.truncated || input.interrupted || result?.metadata?.truncated || result?.interrupted) return;
     if (target.shell) {
+      if (result?.truncated || result?.metadata?.truncated || result?.is_error || result?.error || result?.success === false) return;
       const output = shellOutput(result);
       if (input.error || input.is_error || typeof output !== 'string') return;
-      let lines = output.split(/\r?\n/);
-      if (target.numbered) lines = lines.map(line => line.replace(/^\s*\d+\t/, ''));
-      if (findBlock(lines, source.slice(start - 1, wanted[1])) < 0) return;
+      const lines = output.split(/\r?\n/);
+      if (lines.at(-1) === '') lines.pop();
+      if (lines.length !== wanted[1] - start + 1) return;
+      if (lines.some((line,i) => {
+        if (!target.numbered) return line !== source[start - 1 + i];
+        const match = /^\s*(\d+)\t(.*)$/.exec(line);
+        return !match || Number(match[1]) !== start + i || match[2] !== source[start - 1 + i];
+      })) return;
       if (!missingRanges(ranges, wanted).length) return;
       writeAgentJson(root, name, recordRead(ledger, normalizedRel, source, sha256, prior, wanted));
       return;
@@ -257,17 +220,20 @@ function main() {
     try { unlinkSync(join(root, '.agent', stateName('read-ledger', input))); } catch (error) { if (error.code !== 'ENOENT') throw error; }
     const snapshot = captureGitSnapshot(root);
     const taskState = input.source === 'compact' || input.task_id || input.taskId ? recoverTask(root, input, snapshot.branch) : null;
-    const detector = fileURLToPath(new URL('./detect-stack.mjs', import.meta.url));
-    const result = spawnSync(process.execPath, [detector, '--write', cwd], { ...commandOptions, cwd: root });
     const compact = input.source === 'compact';
-    const recovery = compact || taskState ? formatRecoverySummary(snapshot, taskState) : '';
-    if (result.status !== 0 && !recovery) throw new Error(result.error?.message ?? result.stderr.trim());
-    const stack = result.status === 0 ? result.stdout.trimEnd().slice(0, 1200) : 'Сводка стека недоступна.';
     if (!compact) {
       try { unlinkSync(join(root, '.agent', stateName('compact-snapshot', input))); } catch (error) { if (error.code !== 'ENOENT') throw error; }
     }
-    const summary = recovery || compact ? [recovery, !taskState && manualTaskHint, stack].filter(Boolean).join('\n') : stack;
-    context(input.hook_event_name, summary.slice(0, 2400));
+    if (compact || taskState) {
+      // A receipt can outlive the source text in the model context. No broad rescan on resume.
+      context(input.hook_event_name, [formatRecoverySummary(snapshot,taskState), !taskState && manualTaskHint,
+        'Не повторяй обход проекта. Если не хватает факта, сверь только его источник и диапазон.'].filter(Boolean).join('\n'));
+    } else {
+      const detector = fileURLToPath(new URL('./detect-stack.mjs', import.meta.url));
+      const result = spawnSync(process.execPath, [detector, '--write', cwd], { ...commandOptions, cwd:root });
+      if (result.status !== 0) throw new Error(result.error?.message ?? result.stderr.trim());
+      context(input.hook_event_name,result.stdout.trimEnd().slice(0,1200));
+    }
     return;
   }
 

@@ -2,6 +2,7 @@ import { execFileSync } from 'node:child_process';
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmdirSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
+import { readAgentJson } from './worktree.mjs';
 
 const clientsPath = new URL('../assets/clients.json', import.meta.url);
 const validTiers = ['orchestrator', 'executor', 'scout', 'reviewer'];
@@ -44,7 +45,7 @@ function atomicWriteJson(directory, filename, data) {
   }
 }
 
-function parseModelsOption(raw) {
+function parseModelsOption(raw, option) {
   const overrides = {};
   if (!raw) return overrides;
   for (const part of raw.split(',')) {
@@ -52,14 +53,14 @@ function parseModelsOption(raw) {
     if (!trimmed) continue;
     const eq = trimmed.indexOf('=');
     if (eq <= 0 || eq === trimmed.length - 1) {
-      throw new Error(`Invalid --models entry "${trimmed}"; expected tier=model`);
+      throw new Error(`Invalid --${option} entry "${trimmed}"; expected tier=model`);
     }
     const tier = trimmed.slice(0, eq).trim();
     const model = trimmed.slice(eq + 1).trim();
     if (!validTiers.includes(tier)) {
       throw new Error(`Unknown tier "${tier}"; expected one of ${validTiers.join(', ')}`);
     }
-    if (!model) throw new Error(`Empty model name for tier "${tier}"`);
+    if (!model || model.length > 128 || /[\x00-\x1f\x7f]/.test(model)) throw new Error(`Invalid ${option} value for tier "${tier}"`);
     overrides[tier] = model;
   }
   return overrides;
@@ -104,9 +105,9 @@ function detectClient(registry, root, explicitId) {
   }
   if (envMatches.length > 1) {
     return {
-      selected: registry.get(envMatches[0]),
-      confidence: 'medium',
-      reason: `multiple environment signals (${envMatches.join(', ')})`,
+      selected: registry.get('generic'),
+      confidence: 'low',
+      reason: `ambiguous environment (${envMatches.join(', ')}); pass --client to confirm`,
       envMatches,
       projectClients,
     };
@@ -122,7 +123,7 @@ function detectClient(registry, root, explicitId) {
     };
   }
 
-  const fallbackId = projectClients.length > 1 ? projectClients[0] : 'generic';
+  const fallbackId = 'generic';
   return {
     selected: registry.get(fallbackId),
     confidence: 'low',
@@ -140,6 +141,7 @@ function main() {
     options: {
       client: { type: 'string' },
       models: { type: 'string' },
+      efforts: { type: 'string' },
       write: { type: 'boolean' },
       json: { type: 'boolean' },
     },
@@ -148,7 +150,10 @@ function main() {
   const registry = loadRegistry();
   const root = projectRoot(positionals[0] ? resolve(positionals[0]) : process.cwd());
   const { selected, confidence, reason, envMatches, projectClients } = detectClient(registry, root, values.client);
-  const modelOverrides = parseModelsOption(values.models);
+  const modelOverrides = parseModelsOption(values.models,'models');
+  const effortOverrides = parseModelsOption(values.efforts,'efforts');
+  if ((!selected.subagents?.supported || !selected.subagents?.modelSelection) && (values.models || values.efforts))
+    throw new Error('Unsupported: this client has no selectable native worker profile; no substitution');
 
   const clientInfo = {
     version: 1,
@@ -170,40 +175,29 @@ function main() {
 
   const defaultModel = selected.subagents?.modelSelection ? 'inherit' : 'current';
   const modelsPath = join(root, '.agent', 'models.json');
-  let existingModels = null;
-  if (existsSync(modelsPath)) {
-    try {
-      existingModels = JSON.parse(readFileSync(modelsPath, 'utf8'));
-    } catch {
-      existingModels = null;
-    }
-  }
-  const tiers = {
-    orchestrator: existingModels?.tiers?.orchestrator ?? defaultModel,
-    executor: existingModels?.tiers?.executor ?? defaultModel,
-    scout: existingModels?.tiers?.scout ?? defaultModel,
-    reviewer: existingModels?.tiers?.reviewer ?? defaultModel,
-    ...modelOverrides,
-  };
-  const modelsInfo = {
-    version: 1,
-    client: selected.id,
-    tiers,
-  };
-
+  const saved = readAgentJson(root,'models.json',64 * 1024);
+  if (values.write && lstatSync(modelsPath,{throwIfNoEntry:false}) && ![1,2].includes(saved?.version))
+    throw new Error('Existing models.json is unreadable or has unknown schema; refusing overwrite');
+  const profiles = saved?.version === 2 ? {...saved.profiles} :
+    (saved?.version === 1 && registry.has(saved.client) ? {[saved.client]:{tiers:saved.tiers}} : {});
+  // Legacy generic/fixed snapshots could contain tiers copied from a different client.
+  const prior = selected.subagents?.supported && selected.subagents?.modelSelection ? profiles[selected.id] : null;
+  const makeRoles = (old,overrides,fallback) => Object.fromEntries(validTiers.map(role =>
+    [role, overrides[role] ?? (typeof old?.[role] === 'string' && old[role].length <= 128 ? old[role] : fallback)]));
+  const tiers = makeRoles(prior?.tiers,modelOverrides,defaultModel);
+  const efforts = makeRoles(prior?.efforts,effortOverrides,null);
+  profiles[selected.id] = {tiers,efforts};
+  const modelsInfo = {version:2,client:selected.id,tiers,efforts,profiles};
   if (values.write) {
     const agentDir = join(root, '.agent');
     atomicWriteJson(agentDir, 'client.json', clientInfo);
-    if (values.models || !existsSync(modelsPath)) {
-      atomicWriteJson(agentDir, 'models.json', modelsInfo);
-    }
+    atomicWriteJson(agentDir, 'models.json', modelsInfo);
   }
-
-  const modelsWarning = selected.subagents?.modelSelection && (tiers.executor === 'inherit' || tiers.scout === 'inherit')
-    ? 'executor/scout use inherit; configure cheaper confirmed models via --models for savings'
-    : null;
-
-  const output = { ...clientInfo, models: modelsInfo.tiers, modelsWarning };
+  const modelsWarning = selected.subagents?.modelSelection && [tiers.executor,tiers.scout].includes('inherit')
+    ? 'inherit is a preference, not evidence of availability, launch or cost' : null;
+  const delegation = { availability:selected.subagents?.supported ? 'unverified' : 'unsupported',
+    requested:{ models:tiers, efforts }, launch:'not_attempted', observedModel:null, observedEffort:null };
+  const output = { ...clientInfo, models:tiers, efforts, modelsWarning, delegation };
   if (values.json) {
     console.log(JSON.stringify(output, null, 2));
   } else {
@@ -216,7 +210,7 @@ function main() {
       `Клиент: ${selected.id} (${confidence}, ${reason})\n` +
       `Инструкции: ${selected.instructionsFile} | Скиллы: ${selected.skillsDir}\n` +
       `Возможности: ${caps}\n` +
-      `Модели: orchestrator=${tiers.orchestrator}, executor=${tiers.executor}, scout=${tiers.scout}` +
+      `Запрошенные модели (не подтверждены): orchestrator=${tiers.orchestrator}, executor=${tiers.executor}, scout=${tiers.scout}` +
       (modelsWarning ? `\nПредупреждение: ${modelsWarning}` : '')
     );
   }

@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { cpSync, mkdtempSync, mkdirSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -28,9 +29,10 @@ test('recovery requires the same binding or an explicit key, never another task,
   for(const other of [{session_id:'s2',agent_id:'a'},{session_id:'s1',agent_id:'b'}, {}, {agent_id:'a'}, {...owner,task_id:'other'}]){
     const s=r.hook('post-compact',other);assert.doesNotMatch(s,/assignment A|foreign legacy note|smoke succeeded/);assert.match(s,/load --task KEY/);
   }
-  assert.match(r.hook('post-compact',{task_id:'task-a'}),/assignment A/);
-  assert.match(r.run('task-state',['load',...cmd,'--session','s2']),/assignment A/);
-  assert.match(r.hook('post-compact',{session_id:'s2'}),/assignment A/);
+  // A child never becomes the root task merely because both have the same explicit key.
+  assert.doesNotMatch(r.hook('post-compact',{task_id:'task-a'}),/assignment A/);
+  assert.equal(r.cli('task-state',['load',...cmd,'--session','s2']).status,2);
+  assert.doesNotMatch(r.hook('post-compact',{session_id:'s2'}),/assignment A/);
   r.git('switch','-qc','other');assert.doesNotMatch(r.hook('post-compact',owner),/assignment A/);
   r.git('switch','-q','primary');
   const other=fixture(t);cpSync(join(r.dir,'.agent'),join(other.dir,'.agent'),{recursive:true});
@@ -50,7 +52,7 @@ test('manual handoff without IDs distinguishes changed inputs and revisions from
   r.git('restore','src/app.js');assert.doesNotMatch(load(),/STALE/);
   r.git('commit','--allow-empty','-qm','new revision');assert.match(load(),/STALE/);
   assert.equal(r.cli('task-state',['save',...cmd,'--input','../outside'],'notes').status,1);
-  symlinkSync('/nonexistent',join(r.dir,'missing-link'));r.run('task-state',['save',...cmd,'--input','missing-link'],'CHECK: unknown');
+  symlinkSync('/nonexistent',join(r.dir,'missing-link'));r.run('task-state',['save',...cmd,'--input','missing-link','--if-receipt',/\[receipt ([0-9a-f]+)\]/.exec(load())[1]],'CHECK: unknown\nNEXT: verify link');
   assert.match(load(),/STALE\/UNKNOWN/);
   assert.equal(r.cli('task-state',['load','--task','missing']).status,2);
   assert.equal(r.cli('task-state',['load',...cmd,'--agent','no-session']).status,1);
@@ -101,4 +103,100 @@ test('ledger and checkpoints ignore symlinks, oversized and malformed state with
   rmSync(join(r.dir,'.agent'),{recursive:true});symlinkSync(other.dir,join(r.dir,'.agent'),'dir');
   assert.equal(r.hook('post-compact',owner),'');
   assert.ok(readFileSync(outside,'utf8').includes('sensitive synthetic value'));
+});
+
+test('two simulated compact cycles preserve RU constraints, decisions and exact overflow; rename invalidates checks',t=>{
+  const r=fixture(t), owner={session_id:'p'}, cmd=['--task','deadline','--session','p'];
+  const notes=['Цель: подготовить релиз','Готово: baseline сохранён','Ограничения: нельзя публиковать без согласия',
+    'Решение: поддержать старую схему, потому что есть активные клиенты','Открыто: неизвестен доступ к стенду',
+    'Следующий шаг: сверить схему','CHECK: '+('проверена строка; '.repeat(450))+'КОНЕЦ ПРОВЕРКИ'].join('\n');
+  r.run('task-state',['save',...cmd,'--input','src/app.js'],notes);
+  for(let i=0;i<2;i++){
+    r.hook('pre-compact',owner);
+    const recovered=JSON.parse(r.hook('post-compact',owner)).hookSpecificOutput.additionalContext;
+    for(const field of notes.split('\n').slice(0,6)) assert.ok(recovered.includes(field),field);
+    assert.match(recovered,/INCOMPLETE: сокращены checks/);assert.doesNotMatch(recovered,/нет полей|STALE/);
+  }
+  assert.match(r.run('task-state',['load','--full',...cmd]),/КОНЕЦ ПРОВЕРКИ/);
+  r.git('mv','src/app.js','src/new.js');
+  assert.match(r.hook('post-compact',owner),/STALE\/UNKNOWN/);
+  const resumed=r.run('project-hook',['session'],JSON.stringify({cwd:r.dir,hook_event_name:'SessionStart',source:'compact',...owner}));
+  assert.match(resumed,/нельзя публиковать/);assert.match(resumed,/только его источник/);
+  assert.ok(!readdirSync(join(r.dir,'.agent')).includes('stack.json'),'resume must not rescan the stack');
+  const next=notes.replace('нельзя публиковать без согласия','новая граница от пользователя').replace('подготовить релиз','подготовить черновик');
+  r.run('task-state',['save',...cmd,'--input','src/new.js'],next);
+  assert.match(r.hook('post-compact',owner),/новая граница/);
+  assert.doesNotMatch(r.hook('post-compact',owner),/нельзя публиковать|подготовить релиз|STALE/);
+});
+
+test('one writer per root; scoped children and branch cannot overwrite root or one another',t=>{
+  const r=fixture(t),cmd=['--task','checkout'],parent=['--session','coordinator'],write=(cli,txt)=>r.run('task-state',['save',...cmd,...cli],txt);
+  write(parent,'GOAL: root-only');const a=['--session','s','--agent','a'],b=['--session','s','--agent','b'];
+  write(a,'NEXT: child-a-only');write(b,'NEXT: child-b-only');
+  for(const [args,expected,foreign] of [[parent,/root-only/,/child-/],[a,/child-a-only/,/root-only|child-b/],[b,/child-b-only/,/root-only|child-a/]]){
+    const value=r.run('task-state',['load',...cmd,...args]);assert.match(value,expected);assert.doesNotMatch(value,foreign);
+  }
+  assert.equal(r.cli('task-state',['save',...cmd,'--session','other'],'NEXT: steal').status,1);
+  write(parent,'GOAL: root changed');assert.match(r.run('task-state',['load',...cmd,...a]),/STALE\/UNKNOWN/);
+  r.git('switch','-qc','feature');write(parent,'GOAL: branch-only');r.git('switch','-q','primary');
+  assert.match(r.run('task-state',['load',...cmd]),/root changed/);
+  write(['--session','other','--takeover'],'STATUS: done');assert.equal(r.cli('task-state',['load',...cmd,...b]).status,2);
+  assert.equal(r.cli('task-state',['save',...cmd,...a],'NEXT: reopened').status,1);
+});
+
+test('explicit incompleteness, legacy manual recovery, malformed state, anonymous CAS and oversize rejection',t=>{
+  const r=fixture(t),cmd=['--task','compact'], save=(text,extra=[])=>r.cli('task-state',['save',...cmd,...extra],text);
+  assert.equal(save('NEXT: первая').status,0);
+  let snapshot=r.run('task-state',['load',...cmd]);assert.match(snapshot,/INCOMPLETE: нет полей goal, done, constraints, decisions, open/);
+  const id=/\[receipt ([0-9a-f]+)\]/.exec(snapshot)[1];
+  assert.equal(save('NEXT: без сверки').status,1);
+  assert.equal(save('NEXT: вторая',['--if-receipt',id]).status,0);
+  assert.equal(save('NEXT: устаревшая',['--if-receipt',id]).status,1);
+  assert.equal(save('я'.repeat(20000),['--takeover']).status,1);
+  snapshot=r.run('task-state',['load',...cmd]);assert.match(snapshot,/вторая/);assert.doesNotMatch(snapshot,/устаревшая/);
+  const checkpoint=readdirSync(join(r.dir,'.agent')).find(n=>n.startsWith('task-checkpoint-'));
+  const f=join(r.dir,'.agent',checkpoint),original=JSON.parse(readFileSync(f));
+  writeFileSync(f,JSON.stringify({...original,fields:{constraints:{unexpected:'type'}}}));
+  assert.equal(r.cli('task-state',['load',...cmd]).status,2);
+  const oldTask='legacy',old=join(r.dir,'.agent','task-checkpoint-'+createHash('sha256').update(oldTask).digest('hex').slice(0,32)+'.json');
+  writeFileSync(old,JSON.stringify({...original,task:oldTask,version:1,summary:'NEXT: прежний формат'}));
+  assert.match(r.run('task-state',['load','--task',oldTask]),/INCOMPLETE: legacy v1[\s\S]*прежний формат/);
+  assert.equal(r.cli('task-state',['load','--task',oldTask,'--session','s','--agent','kid']).status,2);
+});
+
+test('delta checkpoints preserve unchanged fields without revalidating old checks; field reads omit unrelated evidence',t=>{
+  const r=fixture(t),cmd=['--task','delta','--session','owner'];
+  r.run('task-state',['save',...cmd,'--input','src/app.js'],'GOAL: ship\nCONSTRAINTS: keep private\nCHECK: old success\nNEXT: inspect');
+  const lost=r.cli('task-state',['save',...cmd],'NEXT: continue');
+  assert.equal(lost.status,1);assert.match(lost.stderr,/would drop/);
+  r.run('task-state',['patch',...cmd],'NEXT: continue');
+  assert.match(r.run('task-state',['load',...cmd]),/keep private/);
+  const field=r.run('task-state',['load',...cmd,'--field','constraints']);
+  assert.match(field,/CONSTRAINTS: keep private/);assert.doesNotMatch(field,/old success|GOAL:|NEXT: continue/);
+  r.put('src/app.js','changed');
+  r.run('task-state',['patch',...cmd],'NEXT: verify changed source');
+  assert.match(r.run('task-state',['load',...cmd]),/STALE\/UNKNOWN[\s\S]*old success/);
+  r.git('restore','src/app.js');r.run('task-state',['patch',...cmd],'GOAL: draft only');
+  assert.match(r.run('task-state',['load',...cmd]),/STALE\/UNKNOWN/);
+  r.run('task-state',['patch',...cmd],'CHECK: new check evidence');
+  assert.doesNotMatch(r.run('task-state',['load',...cmd]),/STALE\/UNKNOWN|old success/);
+});
+
+test('unknown colon headings remain in their current field and survive unrelated note patches',t=>{
+  const r=fixture(t),cmd=['--task','continuation','--session','owner'];
+  r.run('task-state',['save',...cmd],'Legacy heading: free note\nCONSTRAINTS: Keep API\nAPI: no automatic changes\n- UI: no rewrites\nDECISIONS: stable\nReason: backwards compatibility');
+  const field=name=>r.run('task-state',['load',...cmd,'--field',name]);
+  assert.match(field('notes'),/Legacy heading: free note/);
+  assert.match(field('constraints'),/CONSTRAINTS: Keep API\nAPI: no automatic changes\n- UI: no rewrites/);
+  assert.match(field('decisions'),/Reason: backwards compatibility/);
+  for(const heading of ['NOTE','NOTES','Заметки']){
+    r.run('task-state',['patch',...cmd],heading+': check new task');
+    assert.match(field('notes'),/check new task/);
+    assert.doesNotMatch(field('notes'),/no automatic changes|no rewrites|backwards compatibility/);
+    assert.match(field('constraints'),/API: no automatic changes\n- UI: no rewrites/);
+    assert.match(field('decisions'),/Reason: backwards compatibility/);
+  }
+  r.run('task-state',['patch',...cmd],'CONSTRAINTS: updated\nAPI: only explicit approval');
+  assert.match(field('constraints'),/API: only explicit approval/);
+  assert.doesNotMatch(field('constraints'),/no automatic changes|no rewrites/);
 });

@@ -1,11 +1,14 @@
 import json
 import re
 from pathlib import Path
+import sys
+sys.dont_write_bytecode = True
+from skill_metadata import metadata_errors
 
 
 root = Path(__file__).resolve().parents[1]
 skills = root / "skills"
-errors = []
+errors = metadata_errors(skills)
 seed = skills / "setup-agent-skills/assets/skills.lock"
 if (root / "skills.lock").resolve() != seed:
     errors.append("skills.lock must point to the seed distributed with setup-agent-skills")
@@ -15,6 +18,21 @@ bundled = {path.parent.name for path in skills.glob("*/SKILL.md")}
 if registered != bundled:
     errors.append(f"Bundle profiles differ from skills.lock: {', '.join(sorted(registered ^ bundled))}")
 
+# Keep each cross-package Markdown reference classified as required files or
+# an optional capability. Only required edges are installed by default.
+dependencies = {row["name"]: set(row.get("installRequires", [])) | set(row.get("optional", [])) | set(row.get("requires", []))
+                for row in lock["skills"] if row["source"] == "bundle"}
+for owner in registered:
+    for path in (skills / owner).rglob("*.md"):
+        for link in re.findall(r"\]\(([^\s)]+)\)", path.read_text(encoding="utf-8")):
+            target = link.split("#", 1)[0]
+            if not target.startswith("../"):
+                continue
+            sibling = (path.parent / target).resolve()
+            if sibling.is_relative_to(skills):
+                parts = sibling.relative_to(skills).parts
+                if parts and parts[0] != owner and parts[0] not in dependencies[owner]:
+                    errors.append(f"{path.relative_to(root)}: undeclared sibling {parts[0]} for {owner}")
 markdown = list(root.glob("*.md"))
 for folder in ("docs", "evals", "examples", "skills"):
     markdown.extend((root / folder).rglob("*.md"))

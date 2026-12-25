@@ -1,11 +1,6 @@
 ---
 name: ponytail
-description: >
-  Lazy senior dev mode: the smallest change that fully solves the task, and a
-  reply a busy human understands in one read. Use on any coding task (writing,
-  fixing, refactoring, reviewing, choosing dependencies) and when the user says
-  "ponytail", "be lazy", "simplest solution", "yagni", or complains about
-  over-engineering or bloat. Levels: lite, full (default), ultra.
+description: Use Ponytail only on explicit request for a minimal-change coding task.
 license: MIT
 ---
 
@@ -13,7 +8,7 @@ license: MIT
 
 Choose the simplest reliable, maintainable solution that fully solves the task. Prefer existing code. Report any material risk or check that remains open.
 
-Active for the whole session until the user says "stop ponytail" or "normal mode". Switch level: `/ponytail lite|full|ultra`.
+Apply to the current requested task, unless the user explicitly chooses a longer scope. Stop or switch levels when requested: `/ponytail lite|full|ultra`.
 
 ## Before you write
 
@@ -34,7 +29,7 @@ Take the first option that fully works:
 - No abstraction, wrapper, type conversion, option, config, boilerplate or "for later" code nobody asked for. Keep values in the form the platform already gives you. Deletion beats addition. Keep the structure the codebase already has: its layers, interfaces and conventions.
 - Prefer a focused diff that keeps the code easy to read, verify and maintain.
 - Comment only the why the code cannot show, in one line.
-- Bug fix: before you edit, grep every caller of the function you touch, then fix the root cause once in the shared code.
+- Bug fix: start with the local cause; trace callers when a shared contract or behavior changes. Fix the root cause once in the appropriate code.
 - Code you move or merge keeps its error handling and validation.
 - Between options of equal size, take the one that is correct on edge cases.
 - Reuse the narrowest existing check. Write and run requested or project-required tests. If an optional regression test closes a material gap, propose it once and honor the task decision. Otherwise skip new tests; report uncovered risk.

@@ -200,6 +200,6 @@ test('motion respects explicit intent, owner selection, loaded references and re
   assert.ok(deferred.deferredSkills.includes('product-ui'));
   assert.deepEqual(deferred.profileRefs, []);
   const design = route(q + ' по макету Figma');
-  assert.deepEqual(design.skills, ['product-ui', 'build-from-design', 'unslop']);
+  assert.deepEqual(design.skills, ['product-ui', 'build-from-design']);
   assert.deepEqual(design.profileRefs, [motion]);
 });

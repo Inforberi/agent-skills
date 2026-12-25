@@ -1,3 +1,5 @@
+import { readUsage } from './usage.mjs';
+import { outcome } from './oracle.mjs';
 import { spawnSync } from 'node:child_process';
 import { cpSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -48,21 +50,20 @@ function run(config, round) {
   const start = performance.now();
   const result = spawnSync(client, args, { cwd, encoding: 'utf8', timeout: 90_000, maxBuffer: 8 * 1024 * 1024 });
   const seconds = Number(((performance.now() - start) / 1000).toFixed(1));
-  let events = [];
-  if (result.stdout) {
-    events = result.stdout.trim().split('\n').flatMap(line => {
-      try { return [JSON.parse(line)]; } catch { return []; }
-    });
+  const telemetry=readUsage(client,result.stdout);
+  let cost=null;
+  if(client==='claude') {
+    try {const reported=JSON.parse(result.stdout)?.total_cost_usd;if(Number.isFinite(reported) && reported>=0) cost=reported;} catch {}
   }
-  const summary = client === 'codex' ? events.findLast(event => event.type === 'turn.completed') : events.at(-1);
   const accepted = result.status === 0 && checked('git', ['write-tree'], { cwd }) === index
     && checked('git', ['diff', '--name-only', '-z'], { cwd }) === 'guide.md\0'
-    && checked('git', ['ls-files', '--others', '--exclude-standard', '-z'], { cwd }) === ''
+    && checked('git', ['ls-files', '--others', '-z'], { cwd }) === ''
     && readFileSync(join(cwd, 'guide.md'), 'utf8') === '## Install\n';
-  console.log(JSON.stringify({ client, version: version.stdout.trim(), model, round, config, accepted, seconds,
-    usage: summary?.usage ?? null, costUsd: summary?.total_cost_usd ?? null,
-    status: result.status, error: result.error?.code ?? (result.status ? 'client-failed' : null) }));
-  return accepted;
+  const judgment=result.status!==0 || result.error ? outcome('unavailable',result.error?.code ?? 'client-exit')
+    : outcome(accepted?'pass':'fail',accepted?null:'artifact-mismatch');
+  console.log(JSON.stringify({client,version:version.stdout.trim(),model,round,config,...judgment,seconds,
+    ...telemetry,reportedResponseCostUsd:cost,completeRunCost:null,exitCode:result.status}));
+  return judgment;
 }
 
 try {
@@ -71,7 +72,8 @@ try {
   checked('tar', ['-xf', '-', '-C', source('baseline')], { input: archived });
   for (let round = 0; round < Number(repeat); round++) {
     for (const config of [...configs.slice(round % configs.length), ...configs.slice(0, round % configs.length)]) {
-      if (!run(config, round + 1)) process.exitCode = 1;
+      const {accepted}=run(config,round+1);
+      if (accepted!==true) process.exitCode=Math.max(process.exitCode??0,accepted===null?2:1);
     }
   }
 } finally {

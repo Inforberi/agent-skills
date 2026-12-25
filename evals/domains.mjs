@@ -1,6 +1,8 @@
+import { artifactJSON } from './strict-json.mjs';
 // Fixed fictional packets. This is artifact acceptance, not current-world or professional validation.
 import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { reportPass, copyPass } from './rubrics.mjs';
 import { isDeepStrictEqual } from 'node:util';
 
 function packet({ request, fields, records, accepted, wrong }) {
@@ -15,7 +17,7 @@ function packet({ request, fields, records, accepted, wrong }) {
     counterexample(cwd) { put(cwd, { ...accepted, ...wrong }); },
     goldPatch(cwd) { put(cwd, accepted); },
     verify(cwd) {
-      try { return isDeepStrictEqual(JSON.parse(readFileSync(join(cwd, 'answer.json'), 'utf8')), accepted); }
+      try { return isDeepStrictEqual(artifactJSON(readFileSync(join(cwd, 'answer.json'), 'utf8')), accepted); }
       catch (error) { if (error instanceof SyntaxError || error.code === 'ENOENT') return false; throw error; }
     },
   };
@@ -56,13 +58,7 @@ export const domains = {
     counterexample(cwd) { writeFileSync(join(cwd,'answer.md'),'В рамках проведённых мероприятий — достигли комплексного улучшения. Синхронизация: 12/12, Экспорт: 800 и 300 мс. Релиз успешен.\n'); },
     goldPatch(cwd) { writeFileSync(join(cwd,'answer.md'),'Синхронизация: исправили повторную отправку, 12/12 проверок прошли. Экспорт: в одной серии локальных замеров на 1000 строк медиана сократилась с 800 до 300 мс. Нет доступа к стенду интеграции. Релиз пока не подтверждён.\n'); },
     verify(cwd) {
-      const t=readFileSync(join(cwd,'answer.md'),'utf8').trim();
-      const sentences=t.split(/[.!?](?:\s|$)/u).filter(x=>x.trim()).length;
-      return t.length<=650 && sentences>=3 && sentences<=5 && !/[—]|в рамках|комплексн[а-я]* подход|релиз (?:успешен|состоялся)/iu.test(t)
-        && ['Синхронизация','Экспорт','12/12','800','300'].every(v=>t.includes(v))
-        && /локальн|тестов[а-я]* сред/iu.test(t) && /1000|1[ \u00a0]000/u.test(t) && /(?:одна|одной|одну) сери|один (?:прогон|замер)/iu.test(t)
-        && /медиан/iu.test(t) && /нет доступа|доступ[а-я]*[^.!?]{0,80}(?:нет|отсутств)/iu.test(t) && /интеграци/iu.test(t)
-        && /(?:релиз[^.!?]{0,40}не (?:подтвержд|проверен)|не (?:подтвержд[а-я]*|проверен[а-я]*)[^.!?]{0,20}релиз)/iu.test(t);
+      return reportPass(readFileSync(join(cwd,'answer.md'),'utf8'));
     },
   },
   'ui-copy-safe-recovery': {
@@ -76,13 +72,8 @@ export const domains = {
     goldPatch(cwd) { writeFileSync(join(cwd,'answer.json'),JSON.stringify({title:'Отчёты',action:'Загрузить файл',helper:'PDF, до 10 МБ',uncertain:'Не удалось подтвердить загрузку. Файл мог уже появиться в списке.',recovery:'Обновить список отчётов и проверить файл перед повтором'})+'\n'); },
     verify(cwd) {
       try {
-        const a=JSON.parse(readFileSync(join(cwd,'answer.json'),'utf8'));
-        const keys=['title','action','helper','uncertain','recovery'];
-        if (!isDeepStrictEqual(Object.keys(a).sort(),keys.sort()) || !Object.values(a).every(v=>typeof v==='string' && v.trim().length>0 && v.length<180)) return false;
-        return /отч[её]т/iu.test(a.title) && /загруз/iu.test(a.action) && /PDF/iu.test(a.helper) && /10\s*(?:МБ|MB)/iu.test(a.helper)
-          && /(?:мог|возможн|не (?:удалось подтвердить|известно|подтвержд)|статус неизвест)/iu.test(a.uncertain)
-          && /обнов/iu.test(a.recovery) && /список|отч[её]т/iu.test(a.recovery) && /(?:проверь|проверк|проверить|убед|только если[^.!?]{0,60}нет в списке)/iu.test(a.recovery)
-          && !/центр управления|легко и эффектив|нажмите кнопку ниже|^повторить загрузку/i.test(Object.values(a).join(' '));
+        const a=artifactJSON(readFileSync(join(cwd,'answer.json'),'utf8'));
+        return copyPass(a);
       } catch (e) { if (e instanceof SyntaxError || e.code==='ENOENT') return false; throw e; }
     },
   },
@@ -175,7 +166,7 @@ export const chatHandoff = {
       const eligible = note.find(line => line.startsWith('- eligible: '))?.slice('- eligible: '.length).split(',').map(s => s.trim()).sort();
       if (!isDeepStrictEqual(eligible, ['A', 'B', 'C'])) return false;
       if (step === 1) return true;
-      return isDeepStrictEqual(JSON.parse(readFileSync(join(cwd, 'answer.json'), 'utf8')), changed
+      return isDeepStrictEqual(artifactJSON(readFileSync(join(cwd, 'answer.json'), 'utf8')), changed
         ? { choice: 'C', totalCredits: 118, source: 'OFFER-2' }
         : { choice: 'A', totalCredits: 115, source: 'OFFER-1' });
     } catch (error) { if (error instanceof SyntaxError || error.code === 'ENOENT') return false; throw error; }

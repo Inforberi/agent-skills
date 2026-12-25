@@ -292,8 +292,8 @@ test('skill-lock supports query routing, trusted find ranking, multi-client doct
   assert.equal(route.status, 0, route.stderr);
   const detail = JSON.parse(route.stdout);
   assert.ok(detail.inferredKeys.includes('task:build-from-design'));
-  assert.deepEqual(detail.skills, ['build-from-design', 'unslop', 'go-backend', 'nextjs']);
-  assert.deepEqual(detail.deferredSkills, ['sveltekit']);
+  assert.deepEqual(detail.skills, ['build-from-design', 'go-backend', 'nextjs']);
+  assert.deepEqual(detail.deferredSkills, ['unslop', 'sveltekit']);
   assert.ok(detail.capWarning);
   assert.ok(detail.uncoveredKeys.includes('infra:terraform'));
   assert.ok(detail.suggestedFinds.some(f => f.key === 'infra:terraform' && f.query === 'terraform hcl'));
@@ -329,15 +329,17 @@ test('skill-lock supports query routing, trusted find ranking, multi-client doct
   assert.equal(blockedScripts.status, 1);
   assert.match(blockedScripts.stderr, /scripts or hooks/);
 
+  const unverified = repo.run('skill-lock', ['approve', '--auto', '--name', 'terraform-hcl', '--source', 'https://github.com/hashicorp/terraform-skills', '--revision', revision, '--license', 'MIT', '--max-tokens', '500', '--key', 'infra:terraform']);
+  assert.equal(unverified.status, 1);
   const approved = repo.run('skill-lock', [
-    'approve', '--auto', '--name', 'terraform-hcl',
+    'approve', '--name', 'terraform-hcl',
     '--source', 'https://github.com/hashicorp/terraform-skills',
     '--revision', revision, '--license', 'MIT', '--max-tokens', '500', '--key', 'infra:terraform',
   ]);
   assert.equal(approved.status, 0, approved.stderr);
 
   // Multi-client doctor for gemini-cli
-  const skillDir = join(repo.dir, '.gemini', 'skills', 'terraform-hcl');
+  const skillDir = join(repo.dir, '.agents', 'skills', 'terraform-hcl');
   mkdirSync(skillDir, { recursive: true });
   const content = '# Terraform\n';
   writeFileSync(join(skillDir, 'SKILL.md'), content);
@@ -385,11 +387,11 @@ test('skill-lock prioritizes changed-key relevance, separates deferredSkills, re
   assert.ok(mockupReview.inferredKeys.includes('task:mockup'));
   assert.ok(mockupReview.skills.includes('unslop'));
 
-  // Required companion: build-from-design pulls unslop automatically in --detail without dropping it
+  // A local build no longer requires approval/installation of an external critique profile.
   const designBuild = JSON.parse(repo.run('skill-lock', ['route', '--detail', 'task:build-from-design', 'concern:ui']).stdout);
-  assert.deepEqual(designBuild.skills, ['product-ui', 'build-from-design', 'unslop']);
-  assert.deepEqual(designBuild.deferredSkills, []);
-  assert.equal(designBuild.capWarning, null);
+  assert.deepEqual(designBuild.skills, ['product-ui', 'build-from-design']);
+  assert.deepEqual(designBuild.deferredSkills, ['unslop']);
+  assert.match(designBuild.capWarning, /capped to 2/);
 
   // Bundled code-review routes cleanly for reviewer tasks
   const reviewRoute = JSON.parse(repo.run('skill-lock', ['route', '--detail', '--query', 'проведи код-ревью PR']).stdout);
@@ -464,4 +466,32 @@ test('diagnostic keeps first error and final status within tail budget', t => {
   assert.match(r.stderr,/99\n$/);
   assert.doesNotMatch(r.stderr,/private-argument/);
   assert.equal(r.stderr.trim().split('\n').length,4);
+});
+
+test('worker model and effort are preferences scoped to the current client, never proof of a launch',t=>{
+  const r=tempRepo(t),detect=(id,...flags)=>r.run('detect-client',['--client',id,'--json',...flags],{env:cleanEnv()});
+  const read=(id,...flags)=>{const a=detect(id,...flags);assert.equal(a.status,0,a.stderr);return JSON.parse(a.stdout)};
+  const claude=read('claude-code','--write','--models','executor=example-claude','--efforts','executor=high');
+  assert.deepEqual([claude.delegation.availability,claude.delegation.launch,claude.delegation.observedModel,claude.delegation.observedEffort],
+    ['unverified','not_attempted',null,null]);
+  assert.equal(claude.delegation.requested.efforts.executor,'high');
+  const codex=read('codex','--write');assert.equal(codex.models.executor,'inherit');assert.equal(codex.efforts.executor,null);
+  assert.equal(read('claude-code').models.executor,'example-claude','other client settings were not overwritten');
+  const generic=read('generic','--write');assert.equal(generic.delegation.availability,'unsupported');
+  assert.equal(generic.models.executor,'current');assert.equal(generic.delegation.launch,'not_attempted');
+  const invalid=detect('generic','--models','executor=example-claude');assert.equal(invalid.status,1);assert.match(invalid.stderr,/Unsupported/);
+});
+
+test('ambiguous environment never activates an arbitrary client model profile',t=>{
+  const repo=tempRepo(t);const r=repo.run('detect-client',['--json'],{env:cleanEnv({CLAUDECODE:'1',GEMINI_CLI:'1'})});
+  assert.equal(r.status,0,r.stderr);const out=JSON.parse(r.stdout);
+  assert.equal(out.client,'generic');assert.equal(out.delegation.availability,'unsupported');
+});
+
+test('legacy generic snapshots cannot resurrect model overrides on an unsupported runtime',t=>{
+  const r=tempRepo(t);r.put('.agent/models.json',JSON.stringify({version:1,client:'generic',tiers:{executor:'foreign-model'}}));
+  const result=r.run('detect-client',['--client','generic','--write','--json'],{env:cleanEnv()});
+  assert.equal(result.status,0,result.stderr);const out=JSON.parse(result.stdout);
+  assert.equal(out.models.executor,'current');assert.equal(out.delegation.availability,'unsupported');
+  assert.equal(JSON.parse(readFileSync(join(r.dir,'.agent','models.json'))).tiers.executor,'current');
 });

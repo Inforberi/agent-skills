@@ -110,11 +110,13 @@ def main():
         if actual > limit:
             errors.append(f"{label}: {actual} {unit}, limit {limit}")
 
-    paths = [ROOT / "AGENTS.md", ROOT / "START.md", ROOT / "ROUTES.md", ROOT / "HANDOFF.md", *sorted((ROOT / "skills").rglob("*.md"))]
+    paths = [ROOT / "AGENTS.md", ROOT / "START.md", ROOT / "START-lite.md", ROOT / "ROUTES.md", ROOT / "HANDOFF.md", *sorted((ROOT / "skills").rglob("*.md"))]
     for path in paths:
         name = path.relative_to(ROOT).as_posix()
         if name == VENDORED:
             limit = bundle_limits["ponytail"]
+        elif name == "START-lite.md":
+            limit = 240  # Self-contained no-tools entry, separate from the linked START.
         elif name == "START.md":
             limit = 360  # Portable copy/paste entry; not added to native metadata.
         elif name in ("ROUTES.md", "HANDOFF.md"):
@@ -131,7 +133,7 @@ def main():
         content = path.read_text(encoding="utf-8")
         counts[name] = len(encoding.encode_ordinary(content))
         check(name, counts[name], limit)
-        if path.name == "SKILL.md" and name != VENDORED:
+        if path.name == "SKILL.md":
             frontmatter = content.removeprefix("---\n").partition("\n---\n")[0]
             description = re.search(r"^description:[ \t]*(.*(?:\n[ \t]+[^\n]+)*)", frontmatter, re.M)
             if not description or not description.group(1).strip():
@@ -141,7 +143,7 @@ def main():
             words = description.group(1).split()
             check(f"{name} description", sum(not re.fullmatch(r"[|>][+-]?", word) for word in words), 25, "words")
 
-    check("always-loaded-metadata", counts[CORE] + description_tokens, 992)
+    check("bundle-metadata-estimate (all profiles, incl. opt-in; name+description)", counts[CORE] + description_tokens, 992)
     companions = {item["name"]: item.get("requires", []) for item in skills}
 
     for name, (limit, paths) in SCENARIOS.items():
